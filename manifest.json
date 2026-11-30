@@ -1,14 +1,14 @@
 {
-  "name": "听见乐谱 · 离线练习",
-  "short_name": "听见乐谱",
+  "name": "劳伦斯 · 离线乐谱练习",
+  "short_name": "劳伦斯",
   "description": "把 MusicXML 乐谱变成可以反复听、慢慢练的离线网页",
   "lang": "zh-CN",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f3f5f9",
-  "theme_color": "#1f5fbf",
+  "background_color": "#f2f2f2",
+  "theme_color": "#111111",
   "icons": [
     {
       "src": "icons/icon-192.png",

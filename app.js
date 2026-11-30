@@ -832,6 +832,24 @@ function readMeasure() {
 /* ============================================================
  * 初始化
  * ============================================================ */
+const DEMO_SOURCE = "内置示例：小星星";
+
+async function importDemoScore() {
+  const existing = (await dbAll()).find((s) => s.source_name === DEMO_SOURCE);
+  if (existing) {
+    say("示例已经在乐谱库里了");
+    return;
+  }
+  const res = await fetch("samples/twinkle.musicxml");
+  if (!res.ok) throw new Error("示例文件不存在");
+  const score = parseMusicXML(await res.text());
+  validateScore(score);
+  score.source_name = DEMO_SOURCE;
+  await dbPut(score);
+  await refreshLibrary();
+  say("已导入示例《小星星》");
+}
+
 function bindUI() {
   $("#btn-import").addEventListener("click", () => $("#file-input").click());
 
@@ -862,13 +880,7 @@ function bindUI() {
 
   $("#btn-demo").addEventListener("click", async () => {
     try {
-      const res = await fetch("samples/twinkle.musicxml");
-      if (!res.ok) throw new Error("示例文件不存在");
-      const score = parseMusicXML(await res.text());
-      validateScore(score);
-      await dbPut(score);
-      await refreshLibrary();
-      say("已导入示例《小星星》");
+      await importDemoScore();
     } catch (err) {
       say("示例导入失败：" + err.message, true);
     }
@@ -901,12 +913,7 @@ async function boot() {
 
   if (params.has("demo")) {
     try {
-      const res = await fetch("samples/twinkle.musicxml");
-      if (res.ok) {
-        const score = parseMusicXML(await res.text());
-        validateScore(score);
-        await dbPut(score);
-      }
+      await importDemoScore();
     } catch (err) {
       console.warn("[pwa] demo import failed", err);
     }

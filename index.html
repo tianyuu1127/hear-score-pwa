@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>听见乐谱 · 离线练习</title>
-<meta name="description" content="把 MusicXML 乐谱变成可以反复听、慢慢练的离线网页。">
-<meta name="theme-color" content="#1f5fbf">
+<title>劳伦斯 · 离线乐谱练习</title>
+<meta name="description" content="劳伦斯：把 MusicXML 乐谱变成可以反复听、慢慢练的离线网页。">
+<meta name="theme-color" content="#111111">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="听见乐谱">
+<meta name="apple-mobile-web-app-title" content="劳伦斯">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="icons/icon-192.png">
@@ -22,8 +22,8 @@
   <div class="brand">
     <span class="logo" aria-hidden="true">♪</span>
     <div>
-      <h1>听见乐谱</h1>
-      <p class="tagline">离线练习版 · 装到主屏幕后不联网也能用</p>
+      <h1>劳伦斯</h1>
+      <p class="tagline">离线乐谱练习 · 装到主屏幕后不联网也能用</p>
     </div>
   </div>
 </header>
@@ -36,7 +36,7 @@
 
     <div class="import-box">
       <button id="btn-import" class="btn primary big" type="button">导入乐谱</button>
-      <input id="file-input" class="visually-hidden" type="file"
+      <input id="file-input" class="visually-hidden" type="file" tabindex="-1" aria-hidden="true"
              accept=".musicxml,.xml,.json,application/xml,text/xml,application/json" multiple>
       <p class="hint">选择电脑上导出的 MusicXML 文件（<code>.musicxml</code>），可以一次选多个。如果文件在选择器里是灰的，把它改名为 <code>.xml</code> 再试。</p>
       <button id="btn-demo" class="btn wide" type="button">试用内置示例《小星星》</button>
