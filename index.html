@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>听见乐谱 · 离线练习</title>
+<meta name="description" content="把 MusicXML 乐谱变成可以反复听、慢慢练的离线网页。">
+<meta name="theme-color" content="#1f5fbf">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="听见乐谱">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到主要内容</a>
+
+<header class="site-head">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">♪</span>
+    <div>
+      <h1>听见乐谱</h1>
+      <p class="tagline">离线练习版 · 装到主屏幕后不联网也能用</p>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ================= 乐谱库 ================= -->
+  <section id="view-library" class="view" aria-labelledby="h-library">
+    <h2 id="h-library">乐谱库</h2>
+
+    <div class="import-box">
+      <button id="btn-import" class="btn primary big" type="button">导入乐谱</button>
+      <input id="file-input" class="visually-hidden" type="file"
+             accept=".musicxml,.xml,.json,application/xml,text/xml,application/json" multiple>
+      <p class="hint">选择电脑上导出的 MusicXML 文件（<code>.musicxml</code>），可以一次选多个。如果文件在选择器里是灰的，把它改名为 <code>.xml</code> 再试。</p>
+      <button id="btn-demo" class="btn wide" type="button">试用内置示例《小星星》</button>
+    </div>
+
+    <p id="empty-state" class="empty">还没有乐谱。点上面的“导入乐谱”，选择从电脑传过来的文件。</p>
+    <ul id="score-list" class="score-list" aria-label="已导入的乐谱"></ul>
+
+    <details class="help">
+      <summary>怎么把谱子放进手机？</summary>
+      <ol>
+        <li>在你的电脑上打开“听见乐谱”，上传谱子并核对识别结果。</li>
+        <li>在乐谱页面点“导出 MusicXML”，得到一个 <code>.musicxml</code> 文件。</li>
+        <li>用微信 / 邮件 / AirDrop 把它发到朋友的手机。</li>
+        <li>在手机上把这个文件存进“文件”App，然后回到本页点“导入乐谱”。</li>
+      </ol>
+      <p>导入一次就会存在手机里；以后打开不需要网络，也不需要电脑。</p>
+      <p><strong>装到主屏幕：</strong>iPhone 用 Safari 打开本页 → 点“分享” → “添加到主屏幕”；Android 用 Chrome 打开 → 菜单 → “安装应用”。装好后从主屏幕图标进入，断网也能用。</p>
+    </details>
+
+    <p id="library-status" class="live" aria-live="polite"></p>
+  </section>
+
+  <!-- ================= 播放器 ================= -->
+  <section id="view-player" class="view" hidden aria-labelledby="p-title">
+    <button id="btn-back" class="btn ghost back" type="button">← 返回乐谱库</button>
+
+    <h2 id="p-title">乐谱</h2>
+    <p id="p-meta" class="meta"></p>
+
+    <div class="status-card">
+      <p id="p-position" class="position">第 1 小节 / 共 1 小节</p>
+      <p id="p-time" class="time">0:00 / 0:00</p>
+    </div>
+
+    <div class="transport">
+      <button id="btn-play" class="btn primary play" type="button">播放</button>
+      <div class="twocol">
+        <button id="btn-prev-measure" class="btn" type="button">上一小节</button>
+        <button id="btn-next-measure" class="btn" type="button">下一小节</button>
+      </div>
+    </div>
+
+    <div class="speed">
+      <button id="btn-slower" class="btn" type="button">慢一点</button>
+      <span id="rate-label" class="rate">100%</span>
+      <button id="btn-faster" class="btn" type="button">快一点</button>
+    </div>
+
+    <div class="toggles" role="group" aria-label="练习选项">
+      <button id="btn-loop" class="btn toggle" type="button" aria-pressed="false">循环本小节</button>
+      <button id="btn-metronome" class="btn toggle" type="button" aria-pressed="false">节拍器</button>
+      <button id="btn-countin" class="btn toggle" type="button" aria-pressed="true">预备拍</button>
+    </div>
+
+    <h3>声部</h3>
+    <div id="parts" class="parts" role="group" aria-label="声部开关"></div>
+
+    <h3>逐音</h3>
+    <div class="notes-nav">
+      <button id="btn-note-prev" class="btn" type="button">上一个音</button>
+      <button id="btn-note-play" class="btn" type="button">试听这个音</button>
+      <button id="btn-note-next" class="btn" type="button">下一个音</button>
+    </div>
+    <button id="btn-read-measure" class="btn wide" type="button">朗读本小节</button>
+    <p id="note-info" class="note-info"></p>
+
+    <p id="player-status" class="live" aria-live="polite"></p>
+  </section>
+
+  <p id="alert-region" class="live assertive" aria-live="assertive" role="alert"></p>
+</main>
+
+<footer class="site-foot">
+  <p>所有内容都保存在这台设备上。安装后可离线使用。</p>
+</footer>
+
+<pre id="selftest" hidden></pre>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

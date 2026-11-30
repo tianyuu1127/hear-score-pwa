@@ -1,0 +1,1000 @@
+import { PlayerEngine } from "./audio.js";
+
+/* ============================================================
+ * 基础工具
+ * ============================================================ */
+const $ = (sel) => document.querySelector(sel);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const round4 = (v) => Math.round(v * 10000) / 10000;
+
+const state = {
+  scores: [],
+  current: null,
+  pitched: [],
+  noteIndex: 0,
+  rate: 1,
+  loop: false,
+  metronome: false,
+  countIn: true,
+  muted: new Set()
+};
+
+const engine = new PlayerEngine();
+const ERRORS = [];
+window.addEventListener("error", (e) => ERRORS.push(String(e.message || e.error)));
+
+/* ============================================================
+ * IndexedDB：乐谱存在本机
+ * ============================================================ */
+const DB_NAME = "hear-score-offline";
+const DB_VERSION = 1;
+const STORE = "scores";
+const LS_KEY = "hear-score-offline-scores-v1";
+let storageMode = "idb";
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("IndexedDB 打开超时"));
+    }, 5000);
+
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      window.clearTimeout(timer);
+      reject(err);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id" });
+    };
+    req.onsuccess = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(req.result);
+    };
+    req.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(req.error || new Error("IndexedDB 不可用"));
+    };
+  });
+}
+
+function lsAll() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function lsSave(all) {
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify(all));
+  } catch {
+    throw new Error("本地存储空间已满");
+  }
+}
+
+async function dbAll() {
+  if (storageMode === "local") return lsAll();
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readonly");
+      const req = tx.objectStore(STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn("[pwa] IndexedDB 不可用，改用 localStorage", err);
+    storageMode = "local";
+    return lsAll();
+  }
+}
+
+async function dbPut(score) {
+  if (storageMode === "local") {
+    const all = lsAll();
+    const i = all.findIndex((s) => s.id === score.id);
+    if (i >= 0) all[i] = score;
+    else all.push(score);
+    lsSave(all);
+    return;
+  }
+  try {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).put(score);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn("[pwa] IndexedDB 写入失败，改用 localStorage", err);
+    storageMode = "local";
+    const all = lsAll();
+    const i = all.findIndex((s) => s.id === score.id);
+    if (i >= 0) all[i] = score;
+    else all.push(score);
+    lsSave(all);
+  }
+}
+
+async function dbDelete(id) {
+  if (storageMode === "local") {
+    lsSave(lsAll().filter((s) => s.id !== id));
+    return;
+  }
+  try {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn("[pwa] IndexedDB 删除失败，改用 localStorage", err);
+    storageMode = "local";
+    lsSave(lsAll().filter((s) => s.id !== id));
+  }
+}
+
+function uid() {
+  return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+/* ============================================================
+ * MusicXML → 应用内部的乐谱结构
+ * 只支持 score-partwise；够用于 Oemer / MuseScore / IMSLP 的常见导出
+ * ============================================================ */
+const STEP_SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const ACC_TEXT = { "-2": "𝄫", "-1": "♭", "0": "", "1": "♯", "2": "𝄪" };
+const TYPE_CN = {
+  breve: "二全音符", whole: "全音符", half: "二分音符", quarter: "四分音符",
+  eighth: "八分音符", "16th": "十六分音符", "32nd": "三十二分音符", "64th": "六十四分音符"
+};
+const KEY_NAMES = {
+  0: "C 大调", 1: "G 大调", 2: "D 大调", 3: "A 大调", 4: "E 大调",
+  5: "B 大调", 6: "升 F 大调", 7: "升 C 大调",
+  "-1": "F 大调", "-2": "降 B 大调", "-3": "降 E 大调", "-4": "降 A 大调",
+  "-5": "降 D 大调", "-6": "降 G 大调", "-7": "降 C 大调"
+};
+
+function child(el, name) {
+  if (!el) return null;
+  for (const c of el.children) if (c.localName === name) return c;
+  return null;
+}
+function children(el, name) {
+  return el ? Array.from(el.children).filter((c) => c.localName === name) : [];
+}
+function childText(el, name) {
+  const c = child(el, name);
+  return c ? c.textContent.trim() : "";
+}
+
+function durationLabel(type, dots, quarters) {
+  let base = TYPE_CN[type] || "";
+  if (!base) {
+    if (quarters >= 4) base = "全音符";
+    else if (quarters >= 2) base = "二分音符";
+    else if (quarters >= 1) base = "四分音符";
+    else if (quarters >= 0.5) base = "八分音符";
+    else if (quarters >= 0.25) base = "十六分音符";
+    else base = "短音符";
+  }
+  if (dots > 0) {
+    if (base.endsWith("音符")) base = base.slice(0, -2) + "附点" + "音符";
+  }
+  return base;
+}
+
+function clefLabel(sign) {
+  if (sign === "G") return "高音谱号";
+  if (sign === "F") return "低音谱号";
+  if (sign === "C") return "中音谱号";
+  return "谱号";
+}
+
+function parseMusicXML(text) {
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) {
+    throw new Error("MusicXML 解析失败，文件可能不完整");
+  }
+  const root = doc.documentElement;
+  if (root.localName !== "score-partwise") {
+    throw new Error("目前只支持 score-partwise 格式的 MusicXML");
+  }
+
+  const work = child(root, "work");
+  const title =
+    (work && childText(work, "work-title")) ||
+    childText(root, "movement-title") ||
+    "未命名乐谱";
+
+  let composer = "";
+  const ident = child(root, "identification");
+  if (ident) {
+    for (const c of children(ident, "creator")) {
+      if (c.getAttribute("type") === "composer") composer = c.textContent.trim();
+    }
+  }
+
+  const partNames = new Map();
+  const partList = child(root, "part-list");
+  if (partList) {
+    for (const sp of children(partList, "score-part")) {
+      partNames.set(sp.getAttribute("id"), childText(sp, "part-name") || "声部");
+    }
+  }
+
+  const partEls = children(root, "part");
+  if (!partEls.length) throw new Error("MusicXML 里没有声部");
+
+  let time = { num: 4, den: 4 };
+  let fifths = 0;
+  let tempo = 0;
+  let hasTie = false;
+
+  const parsed = [];
+
+  for (const partEl of partEls) {
+    const partId = partEl.getAttribute("id") || "P1";
+    const clefs = {};
+    const staffSet = new Set();
+    const measures = [];
+    let divisions = 1;
+
+    for (const mEl of children(partEl, "measure")) {
+      let cursor = 0;
+      let lastStart = 0;
+      let end = 0;
+      const raw = [];
+
+      for (const el of mEl.children) {
+        const name = el.localName;
+        if (name === "attributes") {
+          const d = childText(el, "divisions");
+          if (d) divisions = parseInt(d, 10) || 1;
+          const t = child(el, "time");
+          if (t) {
+            time = {
+              num: parseInt(childText(t, "beats"), 10) || 4,
+              den: parseInt(childText(t, "beat-type"), 10) || 4
+            };
+          }
+          const k = child(el, "key");
+          if (k && childText(k, "fifths") !== "") fifths = parseInt(childText(k, "fifths"), 10) || 0;
+          for (const c of children(el, "clef")) {
+            const n = parseInt(c.getAttribute("number") || "1", 10);
+            clefs[n] = childText(c, "sign") || "G";
+          }
+        } else if (name === "sound") {
+          const t = parseFloat(el.getAttribute("tempo"));
+          if (t && !tempo) tempo = t;
+        } else if (name === "direction") {
+          const pm = el.getElementsByTagName("per-minute")[0];
+          if (pm && !tempo) tempo = parseFloat(pm.textContent) || 0;
+          const snd = el.getElementsByTagName("sound")[0];
+          if (snd && snd.getAttribute("tempo") && !tempo) {
+            tempo = parseFloat(snd.getAttribute("tempo")) || 0;
+          }
+        } else if (name === "backup") {
+          cursor -= (parseFloat(childText(el, "duration")) || 0) / divisions;
+        } else if (name === "forward") {
+          cursor += (parseFloat(childText(el, "duration")) || 0) / divisions;
+        } else if (name === "note") {
+          const rest = !!el.getElementsByTagName("rest")[0];
+          const chord = !!el.getElementsByTagName("chord")[0];
+          const durQ = (parseFloat(childText(el, "duration")) || 0) / divisions;
+          if (!durQ) continue; // 倚音、装饰音先跳过
+          const start = chord ? lastStart : cursor;
+          if (!chord) {
+            lastStart = start;
+            cursor += durQ;
+          }
+          const staff = parseInt(childText(el, "staff") || "1", 10);
+          const voice = childText(el, "voice") || "1";
+          const type = childText(el, "type");
+          const dots = el.getElementsByTagName("dot").length;
+          if (el.getElementsByTagName("tie").length) hasTie = true;
+
+          let notes = [];
+          if (!rest) {
+            const pitch = el.getElementsByTagName("pitch")[0];
+            if (!pitch) continue;
+            const step = childText(pitch, "step");
+            const alter = parseInt(childText(pitch, "alter") || "0", 10) || 0;
+            const octave = parseInt(childText(pitch, "octave"), 10);
+            if (!(step in STEP_SEMI) || !Number.isFinite(octave)) continue;
+            const midi = 12 * (octave + 1) + STEP_SEMI[step] + alter;
+            notes = [{
+              midi,
+              step,
+              alter,
+              octave,
+              name: step + (ACC_TEXT[alter] ?? "") + octave,
+              spoken: step + (ACC_TEXT[alter] ?? "") + octave,
+              solfege: "",
+              frequency: round4(440 * Math.pow(2, (midi - 69) / 12))
+            }];
+          }
+
+          staffSet.add(staff);
+          raw.push({
+            start: round4(start),
+            duration: round4(durQ),
+            rest,
+            staff,
+            voice,
+            type,
+            dots,
+            notes
+          });
+          end = Math.max(end, start + durQ);
+          cursor = Math.max(cursor, 0);
+        }
+      }
+
+      measures.push({
+        number: mEl.getAttribute("number") || String(measures.length + 1),
+        duration: round4(Math.max(end, cursor)),
+        raw
+      });
+    }
+
+    parsed.push({ id: partId, name: partNames.get(partId) || "声部", measures, clefs, staffSet });
+  }
+
+  const measureCount = Math.max(...parsed.map((p) => p.measures.length));
+  const fallbackDuration = time.num * (4 / time.den);
+  const durations = new Array(measureCount).fill(0);
+  for (const p of parsed) {
+    p.measures.forEach((m, i) => {
+      durations[i] = Math.max(durations[i], m.duration);
+    });
+  }
+  for (let i = 0; i < measureCount; i += 1) {
+    if (!durations[i]) durations[i] = fallbackDuration;
+  }
+
+  const starts = [];
+  let totalQuarters = 0;
+  for (let i = 0; i < measureCount; i += 1) {
+    starts.push(totalQuarters);
+    totalQuarters += durations[i];
+  }
+
+  const outMeasures = [];
+  for (let i = 0; i < measureCount; i += 1) {
+    outMeasures.push({
+      index: i + 1,
+      number: (parsed[0].measures[i] && parsed[0].measures[i].number) || String(i + 1),
+      start: round4(starts[i]),
+      duration: round4(durations[i]),
+      events: []
+    });
+  }
+
+  const partsMap = new Map();
+  let noteCount = 0;
+
+  for (const p of parsed) {
+    const multiStaff = p.staffSet.size > 1;
+    p.measures.forEach((m, i) => {
+      const groups = new Map();
+      for (const r of m.raw) {
+        const key = `${p.id}-s${r.staff}`;
+        if (!partsMap.has(key)) {
+          const clef = p.clefs[r.staff] || (r.staff === 1 ? "G" : "F");
+          let label = p.name;
+          let shortName = p.name;
+          if (multiStaff) {
+            if (clef === "F") { label = "左手（低音）"; shortName = "左手"; }
+            else if (clef === "G") { label = "右手（高音）"; shortName = "右手"; }
+            else { label = p.name + " · 谱表 " + r.staff; shortName = p.name; }
+          }
+          partsMap.set(key, {
+            key,
+            name: label,
+            short_name: shortName,
+            clef,
+            clef_label: clefLabel(clef),
+            staff: r.staff,
+            source_part: p.id
+          });
+        }
+
+        const gkey = `${key}|${r.start}|${r.duration}|${r.rest ? 1 : 0}|${r.voice}`;
+        let ev = groups.get(gkey);
+        if (!ev) {
+          ev = {
+            start: round4(starts[i] + r.start),
+            local_start: r.start,
+            duration: r.duration,
+            beat: round4(r.start + 1),
+            duration_beats: r.duration,
+            part: key,
+            rest: r.rest,
+            voice: r.voice,
+            staff: r.staff,
+            type: r.type,
+            dots: r.dots,
+            duration_label: durationLabel(r.type, r.dots, r.duration),
+            notes: [],
+            display: "",
+            id: `m${i + 1}-e${groups.size + 1}`,
+            measure: i + 1
+          };
+          groups.set(gkey, ev);
+        }
+        if (!r.rest) ev.notes.push(...r.notes);
+      }
+
+      for (const ev of groups.values()) {
+        if (ev.rest) {
+          ev.display = `休止（${ev.duration_label}）`;
+        } else {
+          ev.display = ev.notes.map((n) => n.name).join(" + ") + `（${ev.duration_label}）`;
+          noteCount += ev.notes.length;
+        }
+        outMeasures[i].events.push(ev);
+      }
+    });
+  }
+
+  for (const m of outMeasures) {
+    m.events.sort((a, b) => a.start - b.start || a.part.localeCompare(b.part));
+  }
+
+  const parts = Array.from(partsMap.values()).sort((a, b) => a.staff - b.staff || a.key.localeCompare(b.key));
+  if (!parts.length) throw new Error("没有解析到任何声部");
+
+  const bpm = tempo || 90;
+  const warnings = [];
+  if (hasTie) warnings.push("连音线暂未合并，长音可能被重复弹奏");
+  if (noteCount === 0) warnings.push("没有解析到音符，请检查文件");
+
+  const timeLabel = `${time.num}/${time.den}`;
+  const keyName = KEY_NAMES[fifths] || "";
+
+  return {
+    schema: 1,
+    id: uid(),
+    title,
+    composer,
+    source_type: "import",
+    source_name: "",
+    imported_at: new Date().toISOString(),
+    tempo_bpm: bpm,
+    tempo_label: `每分钟 ${bpm} 拍`,
+    time_signature: {
+      numerator: time.num,
+      denominator: time.den,
+      label: timeLabel,
+      beat_unit: round4(4 / time.den)
+    },
+    key: { fifths, mode: "major", name: keyName, signature: "", context: keyName },
+    parts,
+    measures: outMeasures,
+    measure_count: outMeasures.length,
+    note_count: noteCount,
+    duration_quarters: round4(totalQuarters),
+    duration_seconds: round4((totalQuarters * 60) / bpm),
+    summary: `${title}。${timeLabel} 拍，每分钟 ${bpm} 拍。共 ${outMeasures.length} 小节，${noteCount} 个音符。`,
+    warnings,
+    tempo_changes: [{ bpm, measure: 0 }],
+    recognized_at: null,
+    recognition: null
+  };
+}
+
+/* ============================================================
+ * 界面：乐谱库
+ * ============================================================ */
+function say(text, urgent = false) {
+  const playerVisible = !$("#view-player").hidden;
+  const region = urgent
+    ? $("#alert-region")
+    : playerVisible ? $("#player-status") : $("#library-status");
+  region.textContent = "";
+  window.setTimeout(() => { region.textContent = text; }, 40);
+}
+
+function showView(name) {
+  const library = $("#view-library");
+  const player = $("#view-player");
+  const toPlayer = name === "player";
+  library.hidden = toPlayer;
+  player.hidden = !toPlayer;
+  window.scrollTo(0, 0);
+  if (toPlayer) {
+    const h = $("#p-title");
+    h.setAttribute("tabindex", "-1");
+    h.focus();
+  } else {
+    const h = $("#h-library");
+    h.setAttribute("tabindex", "-1");
+    h.focus();
+  }
+}
+
+function scoreMeta(score) {
+  const parts = (score.parts || []).map((p) => p.short_name || p.name).join(" / ");
+  const minutes = Math.floor((score.duration_seconds || 0) / 60);
+  const seconds = Math.round((score.duration_seconds || 0) % 60);
+  const dur = minutes ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
+  return [score.composer, `${score.measure_count} 小节`, `${score.note_count} 个音符`, parts, `约 ${dur}`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function renderLibrary() {
+  const list = $("#score-list");
+  list.innerHTML = "";
+  const scores = state.scores;
+  $("#empty-state").hidden = scores.length > 0;
+
+  for (const score of scores) {
+    const li = document.createElement("li");
+    li.className = "score";
+
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "open";
+    open.dataset.id = score.id;
+
+    const title = document.createElement("span");
+    title.className = "stitle";
+    title.textContent = score.title || "未命名乐谱";
+
+    const meta = document.createElement("span");
+    meta.className = "smeta";
+    meta.textContent = scoreMeta(score);
+
+    open.append(title, meta);
+    open.addEventListener("click", () => openScore(score));
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "del";
+    del.textContent = "删除";
+    del.setAttribute("aria-label", `删除《${score.title || "未命名乐谱"}》`);
+    del.addEventListener("click", async () => {
+      if (!window.confirm(`删除《${score.title || "未命名乐谱"}》？`)) return;
+      await dbDelete(score.id);
+      await refreshLibrary();
+      say("已删除");
+    });
+
+    li.append(open, del);
+    list.appendChild(li);
+  }
+}
+
+async function refreshLibrary() {
+  state.scores = (await dbAll()).sort((a, b) =>
+    String(b.imported_at || "").localeCompare(String(a.imported_at || ""))
+  );
+  renderLibrary();
+}
+
+/* ============================================================
+ * 导入
+ * ============================================================ */
+function validateScore(score) {
+  if (!score || typeof score !== "object") throw new Error("不是有效的乐谱文件");
+  if (!Array.isArray(score.measures) || !score.measures.length) throw new Error("乐谱里没有小节");
+  if (!Array.isArray(score.parts) || !score.parts.length) throw new Error("乐谱里没有声部");
+  if (!(score.tempo_bpm > 0)) score.tempo_bpm = 90;
+  if (!score.title) score.title = "未命名乐谱";
+  if (!(score.duration_seconds > 0)) {
+    const q = score.duration_quarters || 0;
+    score.duration_seconds = (q * 60) / score.tempo_bpm;
+  }
+}
+
+async function importFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let ok = 0;
+  const failed = [];
+
+  for (const file of files) {
+    try {
+      if (/\.mxl$/i.test(file.name)) throw new Error("请先解压 .mxl，或导出为 .musicxml");
+      const text = await file.text();
+      const score = /\.json$/i.test(file.name) ? JSON.parse(text) : parseMusicXML(text);
+      validateScore(score);
+      score.id = uid();
+      score.imported_at = new Date().toISOString();
+      score.source_name = file.name;
+      await dbPut(score);
+      ok += 1;
+    } catch (err) {
+      failed.push(`${file.name}：${err.message}`);
+    }
+  }
+
+  await refreshLibrary();
+  if (ok) say(`已导入 ${ok} 首乐谱`);
+  if (failed.length) {
+    say(`有 ${failed.length} 个文件导入失败。${failed[0]}`, true);
+  }
+}
+
+/* ============================================================
+ * 播放器
+ * ============================================================ */
+function formatTime(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function partName(score, key) {
+  const p = score.parts.find((x) => x.key === key);
+  return p ? p.short_name || p.name : key;
+}
+
+function eventNarrative(score, ev) {
+  const m = ev.measure;
+  const beat = ev.local_start + 1;
+  const names = ev.rest ? "休止" : ev.notes.map((n) => n.name).join("、");
+  return `第 ${m} 小节，第 ${beat} 拍，${partName(score, ev.part)}，${names}，${ev.duration_label}`;
+}
+
+function updatePlayButton() {
+  const btn = $("#btn-play");
+  btn.textContent = engine.isPlaying ? "暂停" : "播放";
+}
+
+function updatePosition() {
+  if (!state.current) return;
+  const total = state.current.measures.length;
+  const idx = clamp(engine.getMeasureIndex(), 0, total - 1);
+  $("#p-position").textContent = `第 ${idx + 1} 小节 / 共 ${total} 小节`;
+  $("#p-time").textContent = `${formatTime(engine.getPosition())} / ${formatTime(engine.duration)}`;
+  $("#rate-label").textContent = `${Math.round(state.rate * 100)}%`;
+}
+
+function renderParts(score) {
+  const wrap = $("#parts");
+  wrap.innerHTML = "";
+  for (const part of score.parts) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    const muted = state.muted.has(part.key);
+    btn.textContent = `${part.name}：${muted ? "已静音" : "开"}`;
+    btn.setAttribute("aria-pressed", String(!muted));
+    btn.addEventListener("click", () => {
+      if (state.muted.has(part.key)) state.muted.delete(part.key);
+      else state.muted.add(part.key);
+      engine.setMutedParts(Array.from(state.muted));
+      renderParts(score);
+      say(`${part.name}${state.muted.has(part.key) ? "已静音" : "已打开"}`);
+    });
+    wrap.appendChild(btn);
+  }
+}
+
+function setCurrentNote(index, announce = true) {
+  if (!state.pitched.length) return;
+  state.noteIndex = clamp(index, 0, state.pitched.length - 1);
+  const item = state.pitched[state.noteIndex];
+  const text = eventNarrative(state.current, item.ev);
+  $("#note-info").textContent = text;
+  if (announce) say(text);
+}
+
+function openScore(score) {
+  state.current = score;
+  state.rate = 1;
+  state.loop = false;
+  state.metronome = false;
+  state.muted = new Set();
+  state.noteIndex = 0;
+
+  engine.stop({ silent: true });
+  engine.setScore(score);
+  engine.setRate(1);
+  engine.setMetronome(false);
+  engine.setMutedParts([]);
+  engine.setLoopMeasure(null);
+  engine.setCountIn(state.countIn);
+
+  $("#p-title").textContent = score.title || "未命名乐谱";
+  const keyName = score.key && score.key.name ? ` · ${score.key.name}` : "";
+  $("#p-meta").textContent = `${score.composer ? "作曲：" + score.composer + " · " : ""}${score.time_signature ? score.time_signature.label : ""}${keyName} · ${score.tempo_label || ""}`;
+
+  $("#btn-loop").setAttribute("aria-pressed", "false");
+  $("#btn-metronome").setAttribute("aria-pressed", "false");
+  $("#btn-countin").setAttribute("aria-pressed", String(state.countIn));
+  $("#note-info").textContent = "";
+
+  renderParts(score);
+
+  state.pitched = [];
+  score.measures.forEach((m) => {
+    m.events.forEach((ev) => {
+      if (!ev.rest && ev.notes.length) state.pitched.push({ ev });
+    });
+  });
+  state.pitched.sort((a, b) => a.ev.start - b.ev.start);
+
+  updatePlayButton();
+  updatePosition();
+  showView("player");
+  say(`已打开《${score.title || "未命名乐谱"}》，共 ${score.measures.length} 小节。按播放开始。`);
+  if (state.pitched.length) setCurrentNote(0, false);
+}
+
+function stepMeasure(delta) {
+  if (!state.current) return;
+  const total = state.current.measures.length;
+  const idx = clamp(engine.getMeasureIndex() + delta, 0, total - 1);
+  engine.seekToMeasure(idx, { autoPlay: engine.isPlaying });
+  if (state.loop) engine.setLoopMeasure(idx);
+  updatePosition();
+  say(`第 ${idx + 1} 小节，共 ${total} 小节`);
+}
+
+async function togglePlay() {
+  try {
+    if (engine.isPlaying) {
+      engine.pause();
+    } else {
+      await engine.play({ countIn: state.countIn });
+      say("开始播放");
+    }
+  } catch (err) {
+    say("播放失败：" + err.message, true);
+  }
+  updatePlayButton();
+}
+
+function changeRate(delta) {
+  state.rate = clamp(Math.round((state.rate + delta) * 100) / 100, 0.4, 1.5);
+  engine.setRate(state.rate);
+  updatePosition();
+  say(`速度 ${Math.round(state.rate * 100)}%`);
+}
+
+function toggleLoop() {
+  state.loop = !state.loop;
+  const idx = engine.getMeasureIndex();
+  engine.setLoopMeasure(state.loop ? idx : null);
+  $("#btn-loop").setAttribute("aria-pressed", String(state.loop));
+  say(state.loop ? `循环第 ${idx + 1} 小节` : "取消循环");
+}
+
+function toggleMetronome() {
+  state.metronome = !state.metronome;
+  engine.setMetronome(state.metronome);
+  $("#btn-metronome").setAttribute("aria-pressed", String(state.metronome));
+  say(state.metronome ? "节拍器打开" : "节拍器关闭");
+}
+
+function toggleCountIn() {
+  state.countIn = !state.countIn;
+  engine.setCountIn(state.countIn);
+  $("#btn-countin").setAttribute("aria-pressed", String(state.countIn));
+  say(state.countIn ? "预备拍打开" : "预备拍关闭");
+}
+
+function playCurrentNote() {
+  if (!state.pitched.length) return;
+  const ev = state.pitched[state.noteIndex].ev;
+  engine.previewEvent(ev);
+}
+
+function stepNote(delta) {
+  if (!state.pitched.length) return;
+  const next = clamp(state.noteIndex + delta, 0, state.pitched.length - 1);
+  const ev = state.pitched[next].ev;
+  engine.seek(ev.start * engine.secondsPerQuarter, { autoPlay: false });
+  state.noteIndex = next;
+  const item = state.pitched[next];
+  setCurrentNote(next, true);
+  engine.previewEvent(item.ev);
+}
+
+function readMeasure() {
+  if (!state.current) return;
+  const idx = engine.getMeasureIndex();
+  const measure = state.current.measures[idx];
+  const byPart = new Map();
+  for (const ev of measure.events) {
+    if (!byPart.has(ev.part)) byPart.set(ev.part, []);
+    byPart.get(ev.part).push(ev);
+  }
+  const chunks = [`第 ${idx + 1} 小节。`];
+  for (const [key, events] of byPart) {
+    const text = events
+      .map((ev) => (ev.rest ? `休止 ${ev.duration_label}` : `${ev.notes.map((n) => n.name).join("、")} ${ev.duration_label}`))
+      .join("，");
+    chunks.push(`${partName(state.current, key)}：${text}。`);
+  }
+  say(chunks.join(" "));
+}
+
+/* ============================================================
+ * 初始化
+ * ============================================================ */
+function bindUI() {
+  $("#btn-import").addEventListener("click", () => $("#file-input").click());
+
+  $("#file-input").addEventListener("change", (e) => {
+    importFiles(e.target.files);
+    e.target.value = "";
+  });
+
+  $("#btn-back").addEventListener("click", () => {
+    engine.stop({ silent: true });
+    state.current = null;
+    updatePlayButton();
+    showView("library");
+  });
+
+  $("#btn-play").addEventListener("click", togglePlay);
+  $("#btn-prev-measure").addEventListener("click", () => stepMeasure(-1));
+  $("#btn-next-measure").addEventListener("click", () => stepMeasure(1));
+  $("#btn-slower").addEventListener("click", () => changeRate(-0.1));
+  $("#btn-faster").addEventListener("click", () => changeRate(0.1));
+  $("#btn-loop").addEventListener("click", toggleLoop);
+  $("#btn-metronome").addEventListener("click", toggleMetronome);
+  $("#btn-countin").addEventListener("click", toggleCountIn);
+  $("#btn-note-prev").addEventListener("click", () => stepNote(-1));
+  $("#btn-note-next").addEventListener("click", () => stepNote(1));
+  $("#btn-note-play").addEventListener("click", playCurrentNote);
+  $("#btn-read-measure").addEventListener("click", readMeasure);
+
+  $("#btn-demo").addEventListener("click", async () => {
+    try {
+      const res = await fetch("samples/twinkle.musicxml");
+      if (!res.ok) throw new Error("示例文件不存在");
+      const score = parseMusicXML(await res.text());
+      validateScore(score);
+      await dbPut(score);
+      await refreshLibrary();
+      say("已导入示例《小星星》");
+    } catch (err) {
+      say("示例导入失败：" + err.message, true);
+    }
+  });
+
+  engine.onStateChange = () => updatePlayButton();
+  engine.onEnd = () => { updatePlayButton(); say("播放结束"); };
+
+  window.setInterval(updatePosition, 250);
+}
+
+async function registerSW() {
+  if (!("serviceWorker" in navigator)) return;
+  if (!location.protocol.startsWith("http")) return;
+  try {
+    await navigator.serviceWorker.register("sw.js");
+  } catch (err) {
+    // 离线缓存失败不影响正常使用
+    console.warn("Service worker 注册失败", err);
+  }
+}
+
+async function boot() {
+  bindUI();
+
+  const params = new URLSearchParams(location.search);
+  if (params.has("selftest")) {
+    await runSelftest();
+  }
+
+  if (params.has("demo")) {
+    try {
+      const res = await fetch("samples/twinkle.musicxml");
+      if (res.ok) {
+        const score = parseMusicXML(await res.text());
+        validateScore(score);
+        await dbPut(score);
+      }
+    } catch (err) {
+      console.warn("[pwa] demo import failed", err);
+    }
+  }
+
+  try {
+    await refreshLibrary();
+  } catch (err) {
+    console.error("[pwa] storage failed", err);
+    say("本地存储不可用：" + err.message, true);
+  }
+  registerSW();
+}
+
+async function runSelftest() {
+  const out = { errors: ERRORS };
+  try {
+    const params = new URLSearchParams(location.search);
+    const file = params.get("file") || "samples/twinkle.musicxml";
+    const res = await fetch(file);
+    const xml = await res.text();
+    const score = parseMusicXML(xml);
+    out.measures = score.measures.length;
+    out.notes = score.note_count;
+    out.events = score.measures.reduce((n, m) => n + m.events.length, 0);
+    out.parts = score.parts.length;
+    out.tempo = score.tempo_bpm;
+    out.duration = score.duration_seconds;
+    out.timeSignature = score.time_signature.label;
+
+    openScore(score);
+    out.ui = {
+      title: document.querySelector("#p-title").textContent,
+      parts: document.querySelectorAll("#parts .btn").length,
+      position: document.querySelector("#p-position").textContent,
+      playerVisible: !document.querySelector("#view-player").hidden
+    };
+
+    engine.setScore(score);
+    out.engineDuration = Math.round(engine.duration);
+    out.engineMeasure0 = engine.getMeasureIndex();
+
+    engine.seekToMeasure(5, { autoPlay: false });
+    out.afterSeek5 = engine.getMeasureIndex();
+
+    engine.setRate(0.5);
+    out.rate = engine.rate;
+
+    engine.setLoopMeasure(5);
+    out.loop = engine.loopMeasureIndex;
+
+    engine.setMutedParts([score.parts[0].key]);
+    out.muted = engine.isPartMuted(score.parts[0].key);
+
+    engine.seekToMeasure(0, { autoPlay: false });
+    engine.stop({ silent: true });
+
+    await dbPut(score);
+    const stored = await dbAll();
+    out.stored = stored.filter((s) => s.id === score.id).length;
+    await dbDelete(score.id);
+    out.deleted = (await dbAll()).filter((s) => s.id === score.id).length;
+    out.storage = storageMode;
+    out.layout = {
+      viewport: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      buttons: document.querySelectorAll("button").length
+    };
+
+    const before = (await dbAll()).length;
+    await importFiles([new File([xml], "selftest.musicxml")]);
+    const afterImport = await dbAll();
+    out.imported = afterImport.length - before;
+    const added = afterImport.find((s) => s.source_name === "selftest.musicxml");
+    if (added) await dbDelete(added.id);
+    await refreshLibrary();
+
+    out.ok = true;
+  } catch (err) {
+    out.ok = false;
+    out.failure = String(err && err.stack || err);
+  }
+  $("#selftest").textContent = "SELFTEST:" + JSON.stringify(out);
+  console.log("SELFTEST", out);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", boot);
+} else {
+  boot();
+}
