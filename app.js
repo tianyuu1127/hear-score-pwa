@@ -17,7 +17,7 @@ const state = {
   loop: false,
   metronome: false,
   countIn: true,
-  guidePart: null,
+  guideParts: [],
   mutedBeforeGuide: null,
   muted: new Set()
 };
@@ -909,7 +909,7 @@ function openScore(score) {
   state.metronome = false;
   state.muted = new Set();
   state.noteIndex = 0;
-  state.guidePart = null;
+  state.guideParts = [];
   state.mutedBeforeGuide = null;
 
   engine.stop({ silent: true });
@@ -919,7 +919,7 @@ function openScore(score) {
   engine.setMutedParts([]);
   engine.setLoopMeasure(null);
   engine.setCountIn(state.countIn);
-  engine.setGuidePart(null);
+  engine.setGuideParts([]);
   $("#btn-guide").textContent = "唱谱：关";
   $("#btn-guide").setAttribute("aria-pressed", "false");
 
@@ -1060,11 +1060,13 @@ function toggleCountIn() {
   say(state.countIn ? "预备拍打开" : "预备拍关闭");
 }
 
-function applyGuide(partKey) {
+function applyGuide(keys) {
   const btn = $("#btn-guide");
-  if (!partKey) {
-    state.guidePart = null;
-    engine.setGuidePart(null);
+  const list = Array.from(new Set(keys || []));
+
+  if (!list.length) {
+    state.guideParts = [];
+    engine.setGuideParts([]);
     if (state.mutedBeforeGuide) {
       state.muted = new Set(state.mutedBeforeGuide);
       state.mutedBeforeGuide = null;
@@ -1077,28 +1079,31 @@ function applyGuide(partKey) {
     return;
   }
 
-  if (!state.guidePart) state.mutedBeforeGuide = new Set(state.muted);
-  state.guidePart = partKey;
+  if (!state.guideParts.length) state.mutedBeforeGuide = new Set(state.muted);
+  state.guideParts = list;
   state.muted = new Set(state.mutedBeforeGuide || []);
-  state.muted.add(partKey);
-  engine.setGuidePart(partKey);
+  for (const key of list) state.muted.add(key);
+  engine.setGuideParts(list);
   engine.setMutedParts(Array.from(state.muted));
 
-  const name = partName(state.current, partKey);
-  btn.textContent = `唱谱：${name}`;
+  const both = list.length > 1;
+  const label = both ? "双手" : partName(state.current, list[0]);
+  btn.textContent = `唱谱：${label}`;
   btn.setAttribute("aria-pressed", "true");
   renderParts(state.current);
-  say(`唱${name}，这个声部已静音，跟着唱`);
+  say(both ? "唱双手，两个声部都已静音" : `唱${label}，这个声部已静音，跟着唱`);
 }
 
 function cycleGuide() {
   if (!state.current) return;
   const parts = state.current.parts;
   if (!parts.length) return;
-  const idx = parts.findIndex((p) => p.key === state.guidePart);
-  const next = idx + 1;
-  if (next >= parts.length) applyGuide(null);
-  else applyGuide(parts[next].key);
+  const modes = [[]];
+  for (const p of parts) modes.push([p.key]);
+  if (parts.length > 1) modes.push(parts.map((p) => p.key));
+  const current = state.guideParts.slice().sort().join("|");
+  const index = modes.findIndex((m) => m.slice().sort().join("|") === current);
+  applyGuide(modes[(index + 1) % modes.length]);
 }
 
 async function playCurrentNote() {
@@ -1219,8 +1224,8 @@ function bindUI() {
 
   $("#btn-back").addEventListener("click", () => {
     engine.stop({ silent: true });
-    engine.setGuidePart(null);
-    state.guidePart = null;
+    engine.setGuideParts([]);
+    state.guideParts = [];
     releaseWakeLock();
     state.current = null;
     updatePlayButton();
@@ -1361,9 +1366,11 @@ async function runUiTest() {
     out.inputValue = measureInput.value;
 
     document.querySelector("#btn-guide").click();
-    out.guidePart = engine.guidePart;
+    out.guideParts = Array.from(engine.guideParts);
     out.guideLabel = document.querySelector("#btn-guide").textContent;
-    out.guideMuted = engine.guidePart ? engine.isPartMuted(engine.guidePart) : null;
+    out.guideMuted = out.guideParts.length
+      ? out.guideParts.every((k) => engine.isPartMuted(k))
+      : null;
     document.querySelector("#btn-play").click();
     await new Promise((r) => window.setTimeout(r, 1400));
     out.playingWithGuide = engine.isPlaying;
@@ -1523,6 +1530,72 @@ async function runRepeatTest() {
   document.querySelector("#selftest").textContent = "REPEATTEST:" + JSON.stringify(out);
 }
 
+async function runGuideTest() {
+  const out = { errors: ERRORS };
+  try {
+    const mkEvent = (part, start, midi, step, octave, name) => ({
+      start,
+      local_start: start,
+      duration: 1,
+      beat: start + 1,
+      duration_beats: 1,
+      part,
+      rest: false,
+      voice: "1",
+      staff: part.endsWith("s2") ? 2 : 1,
+      type: "quarter",
+      dots: 0,
+      duration_label: "四分音符",
+      notes: [{ midi, step, alter: 0, octave, name, spoken: name, solfege: "", frequency: 440 * Math.pow(2, (midi - 69) / 12) }],
+      display: `${name}（四分音符）`,
+      id: `${part}-${start}`,
+      measure: 1
+    });
+    const events = [
+      mkEvent("P1-s1", 0, 72, "C", 5, "C5"),
+      mkEvent("P1-s2", 0, 60, "C", 4, "C4")
+    ];
+    const score = {
+      schema: 1,
+      id: "guide-test",
+      title: "双手唱谱测试",
+      composer: "",
+      tempo_bpm: 90,
+      tempo_label: "每分钟 90 拍",
+      time_signature: { numerator: 4, denominator: 4, label: "4/4", beat_unit: 1 },
+      key: { fifths: 0, name: "C 大调" },
+      parts: [
+        { key: "P1-s1", name: "右手", short_name: "右手", clef: "G", staff: 1 },
+        { key: "P1-s2", name: "左手", short_name: "左手", clef: "F", staff: 2 }
+      ],
+      measures: [{ index: 1, number: "1", start: 0, duration: 4, events }],
+      measure_count: 1,
+      note_count: 2,
+      duration_quarters: 4,
+      duration_seconds: 2.67,
+      summary: "",
+      warnings: []
+    };
+
+    openScore(score);
+    const states = [];
+    for (let i = 0; i < 4; i += 1) {
+      $("#btn-guide").click();
+      states.push({
+        parts: Array.from(engine.guideParts),
+        label: $("#btn-guide").textContent,
+        muted: Array.from(engine._mutedParts).sort()
+      });
+    }
+    out.states = states;
+    out.ok = true;
+  } catch (err) {
+    out.ok = false;
+    out.failure = String((err && err.stack) || err);
+  }
+  document.querySelector("#selftest").textContent = "GUIDETEST:" + JSON.stringify(out);
+}
+
 async function boot() {
   bindUI();
   renderDemoButtons();
@@ -1542,6 +1615,9 @@ async function boot() {
   }
   if (params.has("repeattest")) {
     await runRepeatTest();
+  }
+  if (params.has("guidetest")) {
+    await runGuideTest();
   }
 
   if (params.has("demo")) {

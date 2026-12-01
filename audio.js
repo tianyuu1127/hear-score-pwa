@@ -68,7 +68,7 @@ export class PlayerEngine {
     this.onEnd = null;
     this.onLoop = null;
     this._volume = 0.75;
-    this.guidePart = null;
+    this.guideParts = new Set();
     this._guideSet = "high";
     this._voiceCount = 0;
     this._voiceCalls = 0;
@@ -76,18 +76,19 @@ export class PlayerEngine {
     this._voiceLoadPromise = null;
   }
 
-  setGuidePart(partKey) {
-    this.guidePart = partKey || null;
-    if (this.guidePart) {
+  setGuideParts(keys) {
+    this.guideParts = new Set(keys || []);
+    if (this.guideParts.size) {
       const mids = [];
       for (const ev of this.events) {
-        if (ev.part === this.guidePart) {
+        if (this.guideParts.has(ev.part)) {
           for (const n of ev.notes) mids.push(n.midi);
         }
       }
       mids.sort((a, b) => a - b);
-      // 统一用同一套原始女声录音，不再按音高切换/拉伸，避免听起来像几个人。
-      this._guideSet = "natural";
+      const median = mids.length ? mids[Math.floor(mids.length / 2)] : 64;
+      // 双手时也只用一套录音，保证两只手是同一个人的音色。
+      this._guideSet = median >= 60 ? "high" : "low";
       this.ensureContext()
         .then(() => this._loadVoiceBuffers())
         .catch(() => {});
@@ -100,7 +101,7 @@ export class PlayerEngine {
     const files = { C: "do", D: "re", E: "mi", F: "fa", G: "sol", A: "la", B: "si" };
     this._voiceLoadPromise = (async () => {
       const tasks = [];
-      for (const set of ["natural"]) {
+      for (const set of ["low", "high"]) {
         for (const [step, file] of Object.entries(files)) {
           tasks.push((async () => {
             const key = `${set}:${step}`;
@@ -641,7 +642,7 @@ export class PlayerEngine {
     for (const note of event.notes) {
       this._tone(note.midi, when, duration, velocity, event.part);
     }
-    if (this.guidePart && event.part === this.guidePart) {
+    if (this.guideParts.size && this.guideParts.has(event.part)) {
       this._voice(event.notes, when, duration);
     }
   }
@@ -651,7 +652,7 @@ export class PlayerEngine {
   _voice(notes, when, duration) {
     if (!this.ctx) return;
     this._voiceCalls += 1;
-    if (this._voiceBuffers.size >= 7) {
+    if (this._voiceBuffers.size >= 14) {
       this._voiceSample(notes, when, duration);
     } else {
       this._voiceFormant(notes, when, duration);
@@ -660,13 +661,19 @@ export class PlayerEngine {
   }
 
   _pickVoice(midi) {
-    return { set: "natural", rate: 1 };
+    const f0 = 440 * Math.pow(2, (midi - 69) / 12);
+    const set = this._guideSet || "high";
+    const base = set === "low" ? 150 : 280;
+    let rate = f0 / base;
+    while (rate > 2.0) rate /= 2;
+    while (rate < 0.7) rate *= 2;
+    return { set, rate };
   }
 
   _voiceSample(notes, when, duration) {
     const ctx = this.ctx;
     const hold = Math.max(0.1, duration);
-    const peak = notes.length > 1 ? 0.55 : 0.8;
+    const peak = this.guideParts.size > 1 ? 0.45 : notes.length > 1 ? 0.55 : 0.8;
     for (const note of notes) {
       const pick = this._pickVoice(note.midi);
       const buffer = this._voiceBuffers.get(`${pick.set}:${note.step}`);
