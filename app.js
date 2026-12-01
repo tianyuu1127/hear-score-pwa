@@ -231,6 +231,7 @@ function parseMusicXML(text) {
       if (c.getAttribute("type") === "composer") composer = c.textContent.trim();
     }
   }
+  if (/transcribed by oemer/i.test(composer)) composer = "";
 
   const partNames = new Map();
   const partList = child(root, "part-list");
@@ -972,22 +973,53 @@ function readMeasure() {
 /* ============================================================
  * 初始化
  * ============================================================ */
-const DEMO_SOURCE = "内置示例：小星星";
+const DEMOS = [
+  { title: "小星星", files: ["samples/twinkle.musicxml"] },
+  { title: "The truth that you leave", files: ["samples/the-truth-that-you-leave.musicxml"] }
+];
 
-async function importDemoScore() {
-  const existing = (await dbAll()).find((s) => s.source_name === DEMO_SOURCE);
+function renderDemoButtons() {
+  const wrap = $("#demo-list");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const demo of DEMOS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn wide";
+    btn.textContent = `内置示例：${demo.title}`;
+    btn.addEventListener("click", async () => {
+      try {
+        await importDemo(demo);
+      } catch (err) {
+        say("示例导入失败：" + err.message, true);
+      }
+    });
+    wrap.appendChild(btn);
+  }
+}
+
+async function importDemo(demo) {
+  const source = `内置示例：${demo.title}`;
+  const existing = (await dbAll()).find((s) => s.source_name === source);
   if (existing) {
     say("示例已经在乐谱库里了");
     return;
   }
-  const res = await fetch("samples/twinkle.musicxml");
-  if (!res.ok) throw new Error("示例文件不存在");
-  const score = parseMusicXML(await res.text());
-  validateScore(score);
-  score.source_name = DEMO_SOURCE;
+  const scores = [];
+  for (const file of demo.files) {
+    const res = await fetch(file);
+    if (!res.ok) throw new Error("示例文件不存在");
+    const score = parseMusicXML(await res.text());
+    validateScore(score);
+    scores.push(score);
+  }
+  const score = scores.length === 1 ? scores[0] : mergeScores(scores);
+  score.title = demo.title;
+  score.source_name = source;
+  score.imported_at = new Date().toISOString();
   await dbPut(score);
   await refreshLibrary();
-  say("已导入示例《小星星》");
+  say(`已导入示例《${demo.title}》`);
 }
 
 function bindUI() {
@@ -1025,14 +1057,6 @@ function bindUI() {
   $("#btn-note-next").addEventListener("click", () => stepNote(1));
   $("#btn-note-play").addEventListener("click", playCurrentNote);
   $("#btn-read-measure").addEventListener("click", readMeasure);
-
-  $("#btn-demo").addEventListener("click", async () => {
-    try {
-      await importDemoScore();
-    } catch (err) {
-      say("示例导入失败：" + err.message, true);
-    }
-  });
 
   engine.onStateChange = () => updatePlayButton();
   engine.onEnd = () => { updatePlayButton(); say("播放结束"); };
@@ -1126,8 +1150,37 @@ async function runMergeTest() {
   document.querySelector("#selftest").textContent = "MERGETEST:" + JSON.stringify(out);
 }
 
+async function runDemoTest() {
+  const out = {};
+  try {
+    await importDemo(DEMOS[1]);
+    const all = await dbAll();
+    const piece = all.find((s) => s.source_name === `内置示例：${DEMOS[1].title}`);
+    out.found = Boolean(piece);
+    out.title = piece && piece.title;
+    out.measures = piece && piece.measure_count;
+    out.notes = piece && piece.note_count;
+    out.parts = piece && piece.parts.length;
+    out.duration = piece && Math.round(piece.duration_seconds);
+    if (piece) {
+      openScore(piece);
+      out.ui = {
+        title: document.querySelector("#p-title").textContent,
+        position: document.querySelector("#p-position").textContent,
+        parts: document.querySelectorAll("#parts .btn").length
+      };
+    }
+    out.ok = true;
+  } catch (err) {
+    out.ok = false;
+    out.failure = String((err && err.stack) || err);
+  }
+  document.querySelector("#selftest").textContent = "DEMOTEST:" + JSON.stringify(out);
+}
+
 async function boot() {
   bindUI();
+  renderDemoButtons();
 
   const params = new URLSearchParams(location.search);
   if (params.has("selftest")) {
@@ -1139,10 +1192,13 @@ async function boot() {
   if (params.has("mergetest")) {
     await runMergeTest();
   }
+  if (params.has("demotest")) {
+    await runDemoTest();
+  }
 
   if (params.has("demo")) {
     try {
-      await importDemoScore();
+      await importDemo(DEMOS[0]);
     } catch (err) {
       console.warn("[pwa] demo import failed", err);
     }

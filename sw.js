@@ -1,4 +1,4 @@
-﻿const CACHE = "hear-score-pwa-v5";
+﻿const CACHE = "hear-score-pwa-v6";
 
 const ASSETS = [
   "./",
@@ -10,7 +10,8 @@ const ASSETS = [
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
-  "./samples/twinkle.musicxml"
+  "./samples/twinkle.musicxml",
+  "./samples/the-truth-that-you-leave.musicxml"
 ];
 
 self.addEventListener("install", (event) => {
