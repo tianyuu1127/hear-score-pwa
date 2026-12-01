@@ -36,9 +36,8 @@
 
     <div class="import-box">
       <button id="btn-import" class="btn primary big" type="button">导入乐谱</button>
-      <input id="file-input" class="visually-hidden" type="file" tabindex="-1" aria-hidden="true"
-             accept=".musicxml,.xml,application/vnd.recordare.musicxml+xml,application/xml,text/xml" multiple>
-      <p class="hint">选择 <code>.musicxml</code> 或 <code>.xml</code> 文件，可以一次选多个。如果选择器里文件是灰的，把它改名为 <code>.xml</code> 再试。</p>
+      <input id="file-input" class="visually-hidden" type="file" tabindex="-1" aria-hidden="true" multiple>
+      <p class="hint">选择 <code>.musicxml</code> 或 <code>.xml</code> 文件，可以一次选多个。iOS 的文件选择器不会按类型过滤，请认准文件名结尾。</p>
       <button id="btn-demo" class="btn wide" type="button">试用内置示例《小星星》</button>
     </div>
 

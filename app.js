@@ -715,6 +715,9 @@ async function importFiles(fileList) {
   for (const file of files) {
     try {
       if (/\.mxl$/i.test(file.name)) throw new Error("请先解压 .mxl，或导出为 .musicxml");
+      if (!/\.(musicxml|xml|json)$/i.test(file.name)) {
+        throw new Error("这不是 MusicXML 文件（需要 .musicxml 或 .xml）");
+      }
       const text = await file.text();
       const score = /\.json$/i.test(file.name) ? JSON.parse(text) : parseMusicXML(text);
       validateScore(score);
@@ -988,6 +991,14 @@ async function importDemoScore() {
 }
 
 function bindUI() {
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (!isIOS) {
+    // iOS 不认识 .musicxml，会把文件灰掉；Android/桌面可以正常过滤。
+    $("#file-input").setAttribute("accept", ".musicxml,.xml,application/xml,text/xml");
+  }
+
   $("#btn-import").addEventListener("click", () => $("#file-input").click());
 
   $("#file-input").addEventListener("change", (e) => {
@@ -1033,7 +1044,24 @@ async function registerSW() {
   if (!("serviceWorker" in navigator)) return;
   if (!location.protocol.startsWith("http")) return;
   try {
-    await navigator.serviceWorker.register("sw.js");
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    const registration = await navigator.serviceWorker.register("sw.js");
+    let reloading = false;
+
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      // 首次安装不刷新；只有“旧版本被新版本接管”时才刷新一次。
+      if (!hadController || reloading) return;
+      reloading = true;
+      window.location.reload();
+    });
+
+    const checkForUpdate = () => {
+      registration.update().catch(() => {});
+    };
+    checkForUpdate();
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkForUpdate();
+    });
   } catch (err) {
     // 离线缓存失败不影响正常使用
     console.warn("Service worker 注册失败", err);
