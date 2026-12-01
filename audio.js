@@ -69,10 +69,44 @@ export class PlayerEngine {
     this.onLoop = null;
     this._volume = 0.75;
     this.guidePart = null;
+    this._voiceBuffers = new Map();
+    this._voiceLoadPromise = null;
   }
 
   setGuidePart(partKey) {
     this.guidePart = partKey || null;
+    if (this.guidePart) {
+      this.ensureContext()
+        .then(() => this._loadVoiceBuffers())
+        .catch(() => {});
+    }
+  }
+
+  async _loadVoiceBuffers() {
+    if (!this.ctx) return;
+    if (this._voiceLoadPromise) return this._voiceLoadPromise;
+    const files = { C: "do", D: "re", E: "mi", F: "fa", G: "sol", A: "la", B: "si" };
+    this._voiceLoadPromise = (async () => {
+      const tasks = [];
+      for (const set of ["low", "high"]) {
+        for (const [step, file] of Object.entries(files)) {
+          tasks.push((async () => {
+            const key = `${set}:${step}`;
+            if (this._voiceBuffers.has(key)) return;
+            try {
+              const res = await fetch(new URL(`./voices/${set}/${file}.wav`, import.meta.url));
+              if (!res.ok) return;
+              const data = await res.arrayBuffer();
+              const buffer = await this.ctx.decodeAudioData(data);
+              this._voiceBuffers.set(key, buffer);
+            } catch (err) {}
+          })());
+        }
+      }
+      await Promise.all(tasks);
+      if (this._voiceBuffers.size < 14) this._voiceLoadPromise = null;
+    })();
+    return this._voiceLoadPromise;
   }
 
   get duration() {
@@ -101,6 +135,7 @@ export class PlayerEngine {
       this._buildGraph();
       this._applyVolume();
       this._buildPartGains();
+      this._loadVoiceBuffers().catch(() => {});
     }
     if (this.ctx.state === "suspended") {
       await this.ctx.resume();
@@ -597,10 +632,61 @@ export class PlayerEngine {
     }
   }
 
-  /* 人声哼唱：锯齿波 + 三个共振峰，按元音（do/re/mi...）变化。
-   * 只发元音，不发辅音，所以听起来像“啊/哦/咿”的哼唱。 */
+  /* 唱谱：优先播放预录的中文唱名音节（真人音色），按音高选低/高两套并微调速度；
+   * 如果音节还没加载好，退回合成哼唱。 */
   _voice(notes, when, duration) {
     if (!this.ctx) return;
+    if (this._voiceBuffers.size >= 14) {
+      this._voiceSample(notes, when, duration);
+    } else {
+      this._voiceFormant(notes, when, duration);
+      this._loadVoiceBuffers().catch(() => {});
+    }
+  }
+
+  _pickVoice(midi) {
+    const f0 = 440 * Math.pow(2, (midi - 69) / 12);
+    const fold = (r) => {
+      while (r > 2.0) r /= 2;
+      while (r < 0.7) r *= 2;
+      return r;
+    };
+    const low = fold(f0 / 150);
+    const high = fold(f0 / 280);
+    return Math.abs(Math.log2(high)) <= Math.abs(Math.log2(low))
+      ? { set: "high", rate: high }
+      : { set: "low", rate: low };
+  }
+
+  _voiceSample(notes, when, duration) {
+    const ctx = this.ctx;
+    const hold = Math.max(0.1, duration);
+    const peak = notes.length > 1 ? 0.55 : 0.8;
+    for (const note of notes) {
+      const pick = this._pickVoice(note.midi);
+      const buffer = this._voiceBuffers.get(`${pick.set}:${note.step}`);
+      if (!buffer) continue;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.setValueAtTime(pick.rate, when);
+
+      const gain = ctx.createGain();
+      const natural = buffer.duration / pick.rate;
+      const end = when + Math.min(hold, natural + 0.01);
+      const fade = Math.min(0.03, Math.max(0.005, (end - when) / 3));
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.linearRampToValueAtTime(peak, when + Math.min(0.012, fade));
+      gain.gain.setValueAtTime(peak, Math.max(when + 0.02, end - fade));
+      gain.gain.linearRampToValueAtTime(0.0001, end);
+
+      src.connect(gain);
+      gain.connect(this.master);
+      src.start(when);
+      src.stop(end + 0.02);
+    }
+  }
+
+  _voiceFormant(notes, when, duration) {
     const ctx = this.ctx;
     const hold = Math.max(0.12, duration);
     const peak = notes.length > 1 ? 0.09 : 0.16;
@@ -615,7 +701,7 @@ export class PlayerEngine {
       const lfo = ctx.createOscillator();
       const lfoGain = ctx.createGain();
       lfo.frequency.setValueAtTime(5.1, when);
-      lfoGain.gain.setValueAtTime(8, when); // 颤音，单位是音分
+      lfoGain.gain.setValueAtTime(8, when);
       lfo.connect(lfoGain);
       lfoGain.connect(osc.detune);
 

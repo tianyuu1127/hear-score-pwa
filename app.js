@@ -948,6 +948,7 @@ function openScore(score) {
   showView("player");
   say(`已打开《${score.title || "未命名乐谱"}》，共 ${score.measures.length} 小节。按播放开始。`);
   if (state.pitched.length) setCurrentNote(0, false);
+  engine.ensureContext().then(() => engine._loadVoiceBuffers()).catch(() => {});
 }
 
 function syncNoteToPosition() {
@@ -1364,8 +1365,19 @@ async function runUiTest() {
     out.guideLabel = document.querySelector("#btn-guide").textContent;
     out.guideMuted = engine.guidePart ? engine.isPartMuted(engine.guidePart) : null;
     document.querySelector("#btn-play").click();
-    await new Promise((r) => window.setTimeout(r, 700));
+    await new Promise((r) => window.setTimeout(r, 1400));
     out.playingWithGuide = engine.isPlaying;
+    out.voiceBuffers = engine._voiceBuffers ? engine._voiceBuffers.size : -1;
+    try {
+      const res = await fetch("voices/low/do.wav");
+      out.voiceFetch = res.status;
+      const ab = await res.arrayBuffer();
+      out.voiceBytes = ab.byteLength;
+      const buf = await engine.ctx.decodeAudioData(ab);
+      out.voiceDur = Math.round(buf.duration * 100) / 100;
+    } catch (err) {
+      out.voiceFail = String(err);
+    }
     out.guideErrors = ERRORS.slice();
     if (engine.isPlaying) document.querySelector("#btn-play").click();
     await new Promise((r) => window.setTimeout(r, 200));
