@@ -516,6 +516,19 @@ function say(text, urgent = false) {
 
 /* 明确按下“朗读 / 逐音”时，用内置语音读，保证一定有声音；
  * 普通状态提示仍走 aria-live，交给旁白。 */
+function pickMandarinVoice() {
+  const voices = window.speechSynthesis.getVoices();
+  const lang = (v) => String(v.lang || "").replace("_", "-").toLowerCase();
+  return (
+    voices.find((v) => lang(v) === "zh-cn") ||
+    voices.find((v) => lang(v).startsWith("zh-cn")) ||
+    voices.find((v) => lang(v) === "zh-tw") ||
+    voices.find((v) => lang(v) === "zh-sg") ||
+    voices.find((v) => lang(v).startsWith("zh") && !lang(v).includes("hk") && !lang(v).includes("yue")) ||
+    null
+  );
+}
+
 function speakText(text) {
   if (!("speechSynthesis" in window)) {
     say(text);
@@ -526,8 +539,7 @@ function speakText(text) {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "zh-CN";
     utterance.rate = 0.95;
-    const voices = window.speechSynthesis.getVoices();
-    const voice = voices.find((v) => /^zh/i.test(v.lang));
+    const voice = pickMandarinVoice();
     if (voice) utterance.voice = voice;
     window.speechSynthesis.speak(utterance);
   } catch (err) {
@@ -782,10 +794,29 @@ function partName(score, key) {
   return p ? p.short_name || p.name : key;
 }
 
+const SOLFEGE = { C: "do", D: "re", E: "mi", F: "fa", G: "sol", A: "la", B: "si" };
+const SOLFEGE_ACC = { 1: "升", "-1": "降", 2: "重升", "-2": "重降" };
+
+function solfegeName(note) {
+  const base = SOLFEGE[note.step] || note.name;
+  return (SOLFEGE_ACC[note.alter] || "") + base;
+}
+
+function pitchDisplay(note) {
+  return `${solfegeName(note)}（${note.name}）`;
+}
+
 function eventNarrative(score, ev) {
   const m = ev.measure;
   const beat = ev.local_start + 1;
-  const names = ev.rest ? "休止" : ev.notes.map((n) => n.name).join("、");
+  const names = ev.rest ? "休止" : ev.notes.map(solfegeName).join("、");
+  return `第 ${m} 小节，第 ${beat} 拍，${partName(score, ev.part)}，${names}，${ev.duration_label}`;
+}
+
+function eventDisplay(score, ev) {
+  const m = ev.measure;
+  const beat = ev.local_start + 1;
+  const names = ev.rest ? "休止" : ev.notes.map(pitchDisplay).join("、");
   return `第 ${m} 小节，第 ${beat} 拍，${partName(score, ev.part)}，${names}，${ev.duration_label}`;
 }
 
@@ -828,9 +859,8 @@ function setCurrentNote(index, announce = true) {
   if (!state.pitched.length) return;
   state.noteIndex = clamp(index, 0, state.pitched.length - 1);
   const item = state.pitched[state.noteIndex];
-  const text = eventNarrative(state.current, item.ev);
-  $("#note-info").textContent = text;
-  if (announce) speakText(text);
+  $("#note-info").textContent = eventDisplay(state.current, item.ev);
+  if (announce) speakText(eventNarrative(state.current, item.ev));
 }
 
 function openScore(score) {
@@ -958,16 +988,20 @@ function readMeasure() {
     if (!byPart.has(ev.part)) byPart.set(ev.part, []);
     byPart.get(ev.part).push(ev);
   }
-  const chunks = [`第 ${idx + 1} 小节。`];
+  const speechChunks = [`第 ${idx + 1} 小节。`];
+  const displayChunks = [`第 ${idx + 1} 小节。`];
   for (const [key, events] of byPart) {
-    const text = events
-      .map((ev) => (ev.rest ? `休止 ${ev.duration_label}` : `${ev.notes.map((n) => n.name).join("、")} ${ev.duration_label}`))
+    const speech = events
+      .map((ev) => (ev.rest ? `休止 ${ev.duration_label}` : `${ev.notes.map(solfegeName).join("、")} ${ev.duration_label}`))
       .join("，");
-    chunks.push(`${partName(state.current, key)}：${text}。`);
+    const display = events
+      .map((ev) => (ev.rest ? `休止 ${ev.duration_label}` : `${ev.notes.map(pitchDisplay).join("、")} ${ev.duration_label}`))
+      .join("，");
+    speechChunks.push(`${partName(state.current, key)}，${speech}。`);
+    displayChunks.push(`${partName(state.current, key)}：${display}。`);
   }
-  const text = chunks.join(" ");
-  $("#note-info").textContent = text;
-  speakText(text);
+  $("#note-info").textContent = displayChunks.join(" ");
+  speakText(speechChunks.join(" "));
 }
 
 /* ============================================================
@@ -1094,7 +1128,20 @@ async function registerSW() {
 
 async function runUiTest() {
   const out = { errors: ERRORS };
+  const spoken = [];
   try {
+    if ("speechSynthesis" in window) {
+      const original = window.speechSynthesis.speak.bind(window.speechSynthesis);
+      window.speechSynthesis.speak = (utterance) => {
+        spoken.push({
+          text: utterance.text,
+          lang: utterance.lang,
+          voice: utterance.voice ? utterance.voice.lang : null
+        });
+        try { original(utterance); } catch (err) {}
+      };
+    }
+
     const res = await fetch("samples/twinkle.musicxml");
     const score = parseMusicXML(await res.text());
     openScore(score);
@@ -1104,9 +1151,15 @@ async function runUiTest() {
     out.playerStatus = document.querySelector("#player-status").textContent;
     out.ctx = engine.ctx ? engine.ctx.state : "none";
     out.previewActive = engine._previewActive ? engine._previewActive.length : -1;
+
+    document.querySelector("#btn-note-next").click();
+    await new Promise((r) => window.setTimeout(r, 400));
+    out.nextNoteInfo = document.querySelector("#note-info").textContent;
+
     document.querySelector("#btn-read-measure").click();
     await new Promise((r) => window.setTimeout(r, 400));
     out.readInfo = document.querySelector("#note-info").textContent;
+    out.spoken = spoken;
     out.speech = {
       supported: "speechSynthesis" in window,
       speaking: window.speechSynthesis ? window.speechSynthesis.speaking : null,
