@@ -1,4 +1,4 @@
-﻿const CACHE = "hear-score-pwa-v3";
+﻿const CACHE = "hear-score-pwa-v4";
 
 const ASSETS = [
   "./",

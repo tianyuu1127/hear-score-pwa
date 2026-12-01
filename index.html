@@ -37,25 +37,13 @@
     <div class="import-box">
       <button id="btn-import" class="btn primary big" type="button">导入乐谱</button>
       <input id="file-input" class="visually-hidden" type="file" tabindex="-1" aria-hidden="true"
-             accept=".musicxml,.xml,.json,application/xml,text/xml,application/json" multiple>
-      <p class="hint">选择电脑上导出的 MusicXML 文件（<code>.musicxml</code>），可以一次选多个。如果文件在选择器里是灰的，把它改名为 <code>.xml</code> 再试。</p>
+             accept=".musicxml,.xml,application/vnd.recordare.musicxml+xml,application/xml,text/xml" multiple>
+      <p class="hint">选择 <code>.musicxml</code> 或 <code>.xml</code> 文件，可以一次选多个。如果选择器里文件是灰的，把它改名为 <code>.xml</code> 再试。</p>
       <button id="btn-demo" class="btn wide" type="button">试用内置示例《小星星》</button>
     </div>
 
     <p id="empty-state" class="empty">还没有乐谱。点上面的“导入乐谱”，选择从电脑传过来的文件。</p>
     <ul id="score-list" class="score-list" aria-label="已导入的乐谱"></ul>
-
-    <details class="help">
-      <summary>怎么把谱子放进手机？</summary>
-      <ol>
-        <li>在你的电脑上打开“听见乐谱”，上传谱子并核对识别结果。</li>
-        <li>在乐谱页面点“导出 MusicXML”，得到一个 <code>.musicxml</code> 文件。</li>
-        <li>用微信 / 邮件 / AirDrop 把它发到朋友的手机。</li>
-        <li>在手机上把这个文件存进“文件”App，然后回到本页点“导入乐谱”。</li>
-      </ol>
-      <p>导入一次就会存在手机里；以后打开不需要网络，也不需要电脑。</p>
-      <p><strong>装到主屏幕：</strong>iPhone 用 Safari 打开本页 → 点“分享” → “添加到主屏幕”；Android 用 Chrome 打开 → 菜单 → “安装应用”。装好后从主屏幕图标进入，断网也能用。</p>
-    </details>
 
     <p id="library-status" class="live" aria-live="polite"></p>
   </section>

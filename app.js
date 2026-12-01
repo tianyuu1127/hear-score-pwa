@@ -6,6 +6,7 @@ import { PlayerEngine } from "./audio.js";
 const $ = (sel) => document.querySelector(sel);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const round4 = (v) => Math.round(v * 10000) / 10000;
+const naturalCompare = (a, b) => a.localeCompare(b, "zh-CN", { numeric: true, sensitivity: "base" });
 
 const state = {
   scores: [],
@@ -512,6 +513,27 @@ function say(text, urgent = false) {
   window.setTimeout(() => { region.textContent = text; }, 40);
 }
 
+/* 明确按下“朗读 / 逐音”时，用内置语音读，保证一定有声音；
+ * 普通状态提示仍走 aria-live，交给旁白。 */
+function speakText(text) {
+  if (!("speechSynthesis" in window)) {
+    say(text);
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "zh-CN";
+    utterance.rate = 0.95;
+    const voices = window.speechSynthesis.getVoices();
+    const voice = voices.find((v) => /^zh/i.test(v.lang));
+    if (voice) utterance.voice = voice;
+    window.speechSynthesis.speak(utterance);
+  } catch (err) {
+    say(text);
+  }
+}
+
 function showView(name) {
   const library = $("#view-library");
   const player = $("#view-player");
@@ -605,10 +627,89 @@ function validateScore(score) {
   }
 }
 
+function mergeScores(scores) {
+  const base = scores[0];
+  const parts = base.parts.map((p) => ({ ...p }));
+  const measures = [];
+  const warnings = [];
+  let offset = 0;
+  let noteCount = 0;
+
+  scores.forEach((score, si) => {
+    const sourceParts = [...score.parts].sort((a, b) => a.staff - b.staff || naturalCompare(a.key, b.key));
+    const map = new Map();
+    sourceParts.forEach((p, i) => {
+      let target = parts.find((x) => x.staff === p.staff && x.clef === p.clef) || parts[i];
+      if (!target) {
+        target = { ...p, key: `${p.key}#${si}` };
+        parts.push(target);
+      }
+      map.set(p.key, target.key);
+    });
+
+    if (sourceParts.length !== base.parts.length) {
+      warnings.push(`第 ${si + 1} 个文件的声部数和第一页不同`);
+    }
+    if (Math.abs((score.tempo_bpm || 90) - (base.tempo_bpm || 90)) > 0.01) {
+      warnings.push(`第 ${si + 1} 个文件的速度不同`);
+    }
+    if (score.time_signature && base.time_signature && score.time_signature.label !== base.time_signature.label) {
+      warnings.push(`第 ${si + 1} 个文件的拍号不同`);
+    }
+
+    for (const m of score.measures) {
+      const newMeasure = {
+        index: measures.length + 1,
+        number: String(measures.length + 1),
+        start: round4(offset + m.start),
+        duration: m.duration,
+        events: []
+      };
+      for (const ev of m.events) {
+        newMeasure.events.push({
+          ...ev,
+          start: round4(offset + ev.start),
+          part: map.get(ev.part) || parts[0].key,
+          measure: newMeasure.index,
+          id: `m${newMeasure.index}-e${newMeasure.events.length + 1}`
+        });
+        if (!ev.rest) noteCount += ev.notes.length;
+      }
+      measures.push(newMeasure);
+    }
+
+    const total = score.duration_quarters ||
+      (score.measures.length ? score.measures[score.measures.length - 1].start + score.measures[score.measures.length - 1].duration : 0);
+    offset += total;
+  });
+
+  const bpm = base.tempo_bpm || 90;
+  const title = scores.some((s) => s.title !== base.title) ? `${base.title}（合集）` : base.title;
+  const merged = {
+    ...base,
+    id: uid(),
+    title: title || "未命名合集",
+    parts,
+    measures,
+    measure_count: measures.length,
+    note_count: noteCount,
+    duration_quarters: round4(offset),
+    duration_seconds: round4((offset * 60) / bpm),
+    tempo_bpm: bpm,
+    imported_at: new Date().toISOString(),
+    source_type: "merge",
+    source_name: "",
+    warnings: Array.from(new Set([...(base.warnings || []), ...warnings]))
+  };
+  merged.summary = `${merged.title}。${merged.time_signature ? merged.time_signature.label : ""} 拍，每分钟 ${bpm} 拍。共 ${merged.measure_count} 小节，${merged.note_count} 个音符。`;
+  return merged;
+}
+
 async function importFiles(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
-  let ok = 0;
+
+  const parsed = [];
   const failed = [];
 
   for (const file of files) {
@@ -620,15 +721,45 @@ async function importFiles(fileList) {
       score.id = uid();
       score.imported_at = new Date().toISOString();
       score.source_name = file.name;
-      await dbPut(score);
-      ok += 1;
+      parsed.push({ file, score });
     } catch (err) {
       failed.push(`${file.name}：${err.message}`);
     }
   }
 
-  await refreshLibrary();
-  if (ok) say(`已导入 ${ok} 首乐谱`);
+  if (!parsed.length) {
+    if (failed.length) say(`导入失败。${failed[0]}`, true);
+    return;
+  }
+
+  if (parsed.length === 1) {
+    await dbPut(parsed[0].score);
+    await refreshLibrary();
+    say(`已导入《${parsed[0].score.title}》`);
+  } else {
+    parsed.sort((a, b) => naturalCompare(a.file.name, b.file.name));
+    const list = parsed.map((p, i) => `${i + 1}. ${p.file.name}`).join("\n");
+    const merge = window.confirm(
+      `检测到 ${parsed.length} 个文件。\n按文件名顺序合并成一首曲子吗？\n\n${list}\n\n点“取消”则分别导入。`
+    );
+
+    if (merge) {
+      const merged = mergeScores(parsed.map((p) => p.score));
+      const generic = /^(page[\s_-]*\d+|\d+)$/i.test(merged.title || "");
+      const suggested = generic ? "新曲子" : merged.title;
+      const name = window.prompt("给合并后的曲子起个名字：", suggested);
+      if (name && name.trim()) merged.title = name.trim();
+      merged.source_name = parsed.map((p) => p.file.name).join(" + ");
+      await dbPut(merged);
+      await refreshLibrary();
+      say(`已合并导入《${merged.title}》，共 ${merged.measure_count} 小节`);
+    } else {
+      for (const p of parsed) await dbPut(p.score);
+      await refreshLibrary();
+      say(`已分别导入 ${parsed.length} 首乐谱`);
+    }
+  }
+
   if (failed.length) {
     say(`有 ${failed.length} 个文件导入失败。${failed[0]}`, true);
   }
@@ -695,7 +826,7 @@ function setCurrentNote(index, announce = true) {
   const item = state.pitched[state.noteIndex];
   const text = eventNarrative(state.current, item.ev);
   $("#note-info").textContent = text;
-  if (announce) say(text);
+  if (announce) speakText(text);
 }
 
 function openScore(score) {
@@ -793,10 +924,14 @@ function toggleCountIn() {
   say(state.countIn ? "预备拍打开" : "预备拍关闭");
 }
 
-function playCurrentNote() {
+async function playCurrentNote() {
   if (!state.pitched.length) return;
   const ev = state.pitched[state.noteIndex].ev;
-  engine.previewEvent(ev);
+  try {
+    await engine.previewEvent(ev);
+  } catch (err) {
+    say("试听失败：" + err.message, true);
+  }
 }
 
 function stepNote(delta) {
@@ -807,7 +942,7 @@ function stepNote(delta) {
   state.noteIndex = next;
   const item = state.pitched[next];
   setCurrentNote(next, true);
-  engine.previewEvent(item.ev);
+  engine.previewEvent(item.ev).catch(() => {});
 }
 
 function readMeasure() {
@@ -826,7 +961,9 @@ function readMeasure() {
       .join("，");
     chunks.push(`${partName(state.current, key)}：${text}。`);
   }
-  say(chunks.join(" "));
+  const text = chunks.join(" ");
+  $("#note-info").textContent = text;
+  speakText(text);
 }
 
 /* ============================================================
@@ -903,12 +1040,76 @@ async function registerSW() {
   }
 }
 
+async function runUiTest() {
+  const out = { errors: ERRORS };
+  try {
+    const res = await fetch("samples/twinkle.musicxml");
+    const score = parseMusicXML(await res.text());
+    openScore(score);
+    document.querySelector("#btn-note-play").click();
+    await new Promise((r) => window.setTimeout(r, 500));
+    out.noteInfo = document.querySelector("#note-info").textContent;
+    out.playerStatus = document.querySelector("#player-status").textContent;
+    out.ctx = engine.ctx ? engine.ctx.state : "none";
+    out.previewActive = engine._previewActive ? engine._previewActive.length : -1;
+    document.querySelector("#btn-read-measure").click();
+    await new Promise((r) => window.setTimeout(r, 400));
+    out.readInfo = document.querySelector("#note-info").textContent;
+    out.speech = {
+      supported: "speechSynthesis" in window,
+      speaking: window.speechSynthesis ? window.speechSynthesis.speaking : null,
+      voices: window.speechSynthesis ? window.speechSynthesis.getVoices().length : 0
+    };
+    out.afterErrors = ERRORS.slice();
+    out.ok = true;
+  } catch (err) {
+    out.ok = false;
+    out.failure = String((err && err.stack) || err);
+  }
+  document.querySelector("#selftest").textContent = "UITEST:" + JSON.stringify(out);
+}
+
+async function runMergeTest() {
+  const out = { errors: ERRORS };
+  try {
+    const res = await fetch("samples/twinkle.musicxml");
+    const xml = await res.text();
+    const first = parseMusicXML(xml);
+    const second = parseMusicXML(xml);
+    second.title = "小星星（第二页）";
+    const merged = mergeScores([first, second]);
+    out.measures = merged.measure_count;
+    out.notes = merged.note_count;
+    out.duration = merged.duration_seconds;
+    out.parts = merged.parts.length;
+    out.warnings = merged.warnings;
+    out.secondPageStartsAt = merged.measures[12] ? merged.measures[12].start : null;
+    openScore(merged);
+    out.ui = {
+      title: document.querySelector("#p-title").textContent,
+      position: document.querySelector("#p-position").textContent,
+      parts: document.querySelectorAll("#parts .btn").length
+    };
+    out.ok = true;
+  } catch (err) {
+    out.ok = false;
+    out.failure = String((err && err.stack) || err);
+  }
+  document.querySelector("#selftest").textContent = "MERGETEST:" + JSON.stringify(out);
+}
+
 async function boot() {
   bindUI();
 
   const params = new URLSearchParams(location.search);
   if (params.has("selftest")) {
     await runSelftest();
+  }
+  if (params.has("uitest")) {
+    await runUiTest();
+  }
+  if (params.has("mergetest")) {
+    await runMergeTest();
   }
 
   if (params.has("demo")) {
