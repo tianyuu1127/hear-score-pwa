@@ -29,18 +29,6 @@ python -m http.server 8792 --bind 127.0.0.1
 自测：`http://127.0.0.1:8792/?selftest=1`（会在页面底部输出 JSON）。
 示例乐谱：点“试用内置示例《小星星》”。
 
-## 部署到免费静态托管
-
-### 方案 1：GitHub Pages
-
-1. 新建一个仓库，例如 `hear-score-pwa`。
-2. 把本目录所有文件推上去（`index.html` 在仓库根目录）。
-3. 仓库 Settings → Pages → Source 选 `Deploy from a branch`，分支 `main`，目录 `/ (root)`。
-4. 等一两分钟，地址是 `https://<你的用户名>.github.io/hear-score-pwa/`。
-
-### 方案 2：Cloudflare Pages / Netlify
-
-把整个目录拖进控制台的“直接上传 / Deploy manually”即可，得到 `https://xxx.pages.dev` 或 `https://xxx.netlify.app`。
 
 ### 注意
 
