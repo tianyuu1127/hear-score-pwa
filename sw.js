@@ -1,4 +1,4 @@
-﻿const CACHE = "hear-score-pwa-v13";
+﻿const CACHE = "hear-score-pwa-v14";
 
 const ASSETS = [
   "./",
@@ -12,20 +12,13 @@ const ASSETS = [
   "./icons/icon-512.png",
   "./samples/twinkle.musicxml",
   "./samples/the-truth-that-you-leave.musicxml",
-  "./voices/high/do.wav",
-  "./voices/high/fa.wav",
-  "./voices/high/la.wav",
-  "./voices/high/mi.wav",
-  "./voices/high/re.wav",
-  "./voices/high/si.wav",
-  "./voices/high/sol.wav",
-  "./voices/low/do.wav",
-  "./voices/low/fa.wav",
-  "./voices/low/la.wav",
-  "./voices/low/mi.wav",
-  "./voices/low/re.wav",
-  "./voices/low/si.wav",
-  "./voices/low/sol.wav"
+  "./voices/natural/do.wav",
+  "./voices/natural/fa.wav",
+  "./voices/natural/la.wav",
+  "./voices/natural/mi.wav",
+  "./voices/natural/re.wav",
+  "./voices/natural/si.wav",
+  "./voices/natural/sol.wav"
 ];
 
 self.addEventListener("install", (event) => {

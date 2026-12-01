@@ -1375,16 +1375,6 @@ async function runUiTest() {
     await new Promise((r) => window.setTimeout(r, 1400));
     out.playingWithGuide = engine.isPlaying;
     out.voiceBuffers = engine._voiceBuffers ? engine._voiceBuffers.size : -1;
-    try {
-      const res = await fetch("voices/low/do.wav");
-      out.voiceFetch = res.status;
-      const ab = await res.arrayBuffer();
-      out.voiceBytes = ab.byteLength;
-      const buf = await engine.ctx.decodeAudioData(ab);
-      out.voiceDur = Math.round(buf.duration * 100) / 100;
-    } catch (err) {
-      out.voiceFail = String(err);
-    }
     out.guideErrors = ERRORS.slice();
     if (engine.isPlaying) document.querySelector("#btn-play").click();
     await new Promise((r) => window.setTimeout(r, 200));

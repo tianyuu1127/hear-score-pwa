@@ -69,7 +69,7 @@ export class PlayerEngine {
     this.onLoop = null;
     this._volume = 0.75;
     this.guideParts = new Set();
-    this._guideSet = "high";
+    this._guideSet = "natural";
     this._voiceCount = 0;
     this._voiceCalls = 0;
     this._voiceBuffers = new Map();
@@ -79,16 +79,7 @@ export class PlayerEngine {
   setGuideParts(keys) {
     this.guideParts = new Set(keys || []);
     if (this.guideParts.size) {
-      const mids = [];
-      for (const ev of this.events) {
-        if (this.guideParts.has(ev.part)) {
-          for (const n of ev.notes) mids.push(n.midi);
-        }
-      }
-      mids.sort((a, b) => a - b);
-      const median = mids.length ? mids[Math.floor(mids.length / 2)] : 64;
-      // 双手时也只用一套录音，保证两只手是同一个人的音色。
-      this._guideSet = median >= 60 ? "high" : "low";
+      this._guideSet = "natural";
       this.ensureContext()
         .then(() => this._loadVoiceBuffers())
         .catch(() => {});
@@ -101,7 +92,7 @@ export class PlayerEngine {
     const files = { C: "do", D: "re", E: "mi", F: "fa", G: "sol", A: "la", B: "si" };
     this._voiceLoadPromise = (async () => {
       const tasks = [];
-      for (const set of ["low", "high"]) {
+      for (const set of ["natural"]) {
         for (const [step, file] of Object.entries(files)) {
           tasks.push((async () => {
             const key = `${set}:${step}`;
@@ -652,7 +643,7 @@ export class PlayerEngine {
   _voice(notes, when, duration) {
     if (!this.ctx) return;
     this._voiceCalls += 1;
-    if (this._voiceBuffers.size >= 14) {
+    if (this._voiceBuffers.size >= 7) {
       this._voiceSample(notes, when, duration);
     } else {
       this._voiceFormant(notes, when, duration);
@@ -661,13 +652,7 @@ export class PlayerEngine {
   }
 
   _pickVoice(midi) {
-    const f0 = 440 * Math.pow(2, (midi - 69) / 12);
-    const set = this._guideSet || "high";
-    const base = set === "low" ? 150 : 280;
-    let rate = f0 / base;
-    while (rate > 2.0) rate /= 2;
-    while (rate < 0.7) rate *= 2;
-    return { set, rate };
+    return { set: "natural", rate: 1 };
   }
 
   _voiceSample(notes, when, duration) {
