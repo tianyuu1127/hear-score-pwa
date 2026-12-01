@@ -233,6 +233,27 @@ code{
 .play{ min-height:76px; font-size:22px; }
 .twocol{ display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 
+.jump-row{
+  margin-top:12px;
+  display:grid;
+  grid-template-columns:auto minmax(64px, 96px) auto 1fr;
+  align-items:center;
+  gap:10px;
+}
+.jump-row label{ color:var(--muted); font-size:15px; }
+.jump-row input{
+  font:inherit;
+  font-size:17px;
+  text-align:center;
+  padding:10px 8px;
+  border:1.5px solid var(--line);
+  border-radius:10px;
+  background:#fff;
+  color:var(--ink);
+  width:100%;
+}
+.jump-row input:focus-visible{ outline:3px solid var(--focus); outline-offset:2px; }
+
 .speed{
   margin-top:12px;
   display:grid;
@@ -283,7 +304,7 @@ code{
 }
 
 @media (min-width:560px){
-  .toggles{ grid-template-columns:1fr 1fr 1fr; }
+  .toggles{ grid-template-columns:1fr 1fr; }
 }
 
 @media (prefers-reduced-motion:reduce){

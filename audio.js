@@ -1,5 +1,15 @@
 import { clamp } from "./score-utils.js";
 
+const VOICE_FORMANTS = {
+  C: [500, 900, 2600],
+  D: [420, 1900, 2600],
+  E: [300, 2300, 3000],
+  F: [800, 1200, 2600],
+  G: [500, 900, 2600],
+  A: [800, 1200, 2600],
+  B: [300, 2300, 3000]
+};
+
 const INSTRUMENT_PROFILES = {
   piano: {
     harmonics: [0, 1, 0.55, 0.32, 0.2, 0.13, 0.08, 0.05, 0.035, 0.022, 0.015, 0.01],
@@ -58,6 +68,11 @@ export class PlayerEngine {
     this.onEnd = null;
     this.onLoop = null;
     this._volume = 0.75;
+    this.guidePart = null;
+  }
+
+  setGuidePart(partKey) {
+    this.guidePart = partKey || null;
   }
 
   get duration() {
@@ -576,6 +591,58 @@ export class PlayerEngine {
   _playEvent(event, when, duration, velocity) {
     for (const note of event.notes) {
       this._tone(note.midi, when, duration, velocity, event.part);
+    }
+    if (this.guidePart && event.part === this.guidePart) {
+      this._voice(event.notes, when, duration);
+    }
+  }
+
+  /* 人声哼唱：锯齿波 + 三个共振峰，按元音（do/re/mi...）变化。
+   * 只发元音，不发辅音，所以听起来像“啊/哦/咿”的哼唱。 */
+  _voice(notes, when, duration) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const hold = Math.max(0.12, duration);
+    const peak = notes.length > 1 ? 0.09 : 0.16;
+    for (const note of notes) {
+      const f0 = 440 * Math.pow(2, (note.midi - 69) / 12);
+      const formants = VOICE_FORMANTS[note.step] || VOICE_FORMANTS.C;
+
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(f0, when);
+
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.frequency.setValueAtTime(5.1, when);
+      lfoGain.gain.setValueAtTime(8, when); // 颤音，单位是音分
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.detune);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, when);
+      env.gain.linearRampToValueAtTime(peak, when + 0.04);
+      env.gain.setTargetAtTime(peak * 0.8, when + 0.12, 0.3);
+      env.gain.setTargetAtTime(0.0001, when + hold, 0.08);
+
+      const gains = [1, 0.5, 0.22];
+      for (let i = 0; i < formants.length; i += 1) {
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(formants[i], when);
+        bp.Q.setValueAtTime([5, 7, 9][i], when);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(gains[i], when);
+        osc.connect(bp);
+        bp.connect(g);
+        g.connect(env);
+      }
+
+      env.connect(this.master);
+      osc.start(when);
+      lfo.start(when);
+      osc.stop(when + hold + 0.25);
+      lfo.stop(when + hold + 0.25);
     }
   }
 

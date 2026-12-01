@@ -17,6 +17,8 @@ const state = {
   loop: false,
   metronome: false,
   countIn: true,
+  guidePart: null,
+  mutedBeforeGuide: null,
   muted: new Set()
 };
 
@@ -823,6 +825,22 @@ function eventDisplay(score, ev) {
 function updatePlayButton() {
   const btn = $("#btn-play");
   btn.textContent = engine.isPlaying ? "暂停" : "播放";
+  if ("mediaSession" in navigator) {
+    try {
+      navigator.mediaSession.playbackState = engine.isPlaying ? "playing" : "paused";
+    } catch (err) {}
+  }
+}
+
+function currentNoteIndex() {
+  if (!state.pitched.length) return 0;
+  const posQ = engine.getPosition() / engine.secondsPerQuarter;
+  let idx = 0;
+  for (let i = 0; i < state.pitched.length; i++) {
+    if (state.pitched[i].ev.start <= posQ + 0.01) idx = i;
+    else break;
+  }
+  return idx;
 }
 
 function updatePosition() {
@@ -832,6 +850,27 @@ function updatePosition() {
   $("#p-position").textContent = `第 ${idx + 1} 小节 / 共 ${total} 小节`;
   $("#p-time").textContent = `${formatTime(engine.getPosition())} / ${formatTime(engine.duration)}`;
   $("#rate-label").textContent = `${Math.round(state.rate * 100)}%`;
+
+  const input = $("#measure-input");
+  if (input && document.activeElement !== input) input.value = String(idx + 1);
+
+  if (engine.isPlaying && state.pitched.length) {
+    const ni = currentNoteIndex();
+    if (ni !== state.noteIndex) {
+      state.noteIndex = ni;
+      $("#note-info").textContent = eventDisplay(state.current, state.pitched[ni].ev);
+    }
+  }
+
+  if ("mediaSession" in navigator && navigator.mediaSession.setPositionState && state.current) {
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: Math.max(0.1, engine.duration),
+        playbackRate: engine.rate,
+        position: Math.min(engine.getPosition(), Math.max(0, engine.duration - 0.01))
+      });
+    } catch (err) {}
+  }
 }
 
 function renderParts(score) {
@@ -870,6 +909,8 @@ function openScore(score) {
   state.metronome = false;
   state.muted = new Set();
   state.noteIndex = 0;
+  state.guidePart = null;
+  state.mutedBeforeGuide = null;
 
   engine.stop({ silent: true });
   engine.setScore(score);
@@ -878,10 +919,14 @@ function openScore(score) {
   engine.setMutedParts([]);
   engine.setLoopMeasure(null);
   engine.setCountIn(state.countIn);
+  engine.setGuidePart(null);
+  $("#btn-guide").textContent = "唱谱：关";
+  $("#btn-guide").setAttribute("aria-pressed", "false");
 
   $("#p-title").textContent = score.title || "未命名乐谱";
   const keyName = score.key && score.key.name ? ` · ${score.key.name}` : "";
   $("#p-meta").textContent = `${score.composer ? "作曲：" + score.composer + " · " : ""}${score.time_signature ? score.time_signature.label : ""}${keyName} · ${score.tempo_label || ""}`;
+  updateMediaSession(score);
 
   $("#btn-loop").setAttribute("aria-pressed", "false");
   $("#btn-metronome").setAttribute("aria-pressed", "false");
@@ -905,22 +950,78 @@ function openScore(score) {
   if (state.pitched.length) setCurrentNote(0, false);
 }
 
+function syncNoteToPosition() {
+  if (!state.pitched.length) return;
+  state.noteIndex = currentNoteIndex();
+  $("#note-info").textContent = eventDisplay(state.current, state.pitched[state.noteIndex].ev);
+}
+
 function stepMeasure(delta) {
   if (!state.current) return;
   const total = state.current.measures.length;
   const idx = clamp(engine.getMeasureIndex() + delta, 0, total - 1);
   engine.seekToMeasure(idx, { autoPlay: engine.isPlaying });
   if (state.loop) engine.setLoopMeasure(idx);
+  syncNoteToPosition();
   updatePosition();
   say(`第 ${idx + 1} 小节，共 ${total} 小节`);
+}
+
+function jumpToMeasure() {
+  if (!state.current) return;
+  const input = $("#measure-input");
+  const value = parseInt(input.value, 10);
+  if (!Number.isFinite(value)) {
+    say("请输入小节号", true);
+    return;
+  }
+  const total = state.current.measures.length;
+  const idx = clamp(value - 1, 0, total - 1);
+  engine.seekToMeasure(idx, { autoPlay: engine.isPlaying });
+  if (state.loop) engine.setLoopMeasure(idx);
+  syncNoteToPosition();
+  input.value = String(idx + 1);
+  updatePosition();
+  say(`第 ${idx + 1} 小节，共 ${total} 小节`);
+}
+
+let wakeLock = null;
+
+async function acquireWakeLock() {
+  if (wakeLock || !("wakeLock" in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch (err) {
+    wakeLock = null;
+  }
+}
+
+function releaseWakeLock() {
+  const lock = wakeLock;
+  wakeLock = null;
+  if (lock) lock.release().catch(() => {});
+}
+
+function updateMediaSession(score) {
+  if (!("mediaSession" in navigator) || !("MediaMetadata" in window)) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: score.title || "未命名乐谱",
+      artist: score.composer || "劳伦斯",
+      album: "听见乐谱"
+    });
+  } catch (err) {}
 }
 
 async function togglePlay() {
   try {
     if (engine.isPlaying) {
       engine.pause();
+      releaseWakeLock();
     } else {
       await engine.play({ countIn: state.countIn });
+      acquireWakeLock();
       say("开始播放");
     }
   } catch (err) {
@@ -958,6 +1059,47 @@ function toggleCountIn() {
   say(state.countIn ? "预备拍打开" : "预备拍关闭");
 }
 
+function applyGuide(partKey) {
+  const btn = $("#btn-guide");
+  if (!partKey) {
+    state.guidePart = null;
+    engine.setGuidePart(null);
+    if (state.mutedBeforeGuide) {
+      state.muted = new Set(state.mutedBeforeGuide);
+      state.mutedBeforeGuide = null;
+      engine.setMutedParts(Array.from(state.muted));
+      renderParts(state.current);
+    }
+    btn.textContent = "唱谱：关";
+    btn.setAttribute("aria-pressed", "false");
+    say("唱谱关闭");
+    return;
+  }
+
+  if (!state.guidePart) state.mutedBeforeGuide = new Set(state.muted);
+  state.guidePart = partKey;
+  state.muted = new Set(state.mutedBeforeGuide || []);
+  state.muted.add(partKey);
+  engine.setGuidePart(partKey);
+  engine.setMutedParts(Array.from(state.muted));
+
+  const name = partName(state.current, partKey);
+  btn.textContent = `唱谱：${name}`;
+  btn.setAttribute("aria-pressed", "true");
+  renderParts(state.current);
+  say(`唱${name}，这个声部已静音，跟着唱`);
+}
+
+function cycleGuide() {
+  if (!state.current) return;
+  const parts = state.current.parts;
+  if (!parts.length) return;
+  const idx = parts.findIndex((p) => p.key === state.guidePart);
+  const next = idx + 1;
+  if (next >= parts.length) applyGuide(null);
+  else applyGuide(parts[next].key);
+}
+
 async function playCurrentNote() {
   if (!state.pitched.length) return;
   const ev = state.pitched[state.noteIndex].ev;
@@ -970,12 +1112,14 @@ async function playCurrentNote() {
 
 function stepNote(delta) {
   if (!state.pitched.length) return;
-  const next = clamp(state.noteIndex + delta, 0, state.pitched.length - 1);
+  const base = currentNoteIndex();
+  const next = clamp(base + delta, 0, state.pitched.length - 1);
   const ev = state.pitched[next].ev;
   engine.seek(ev.start * engine.secondsPerQuarter, { autoPlay: false });
   state.noteIndex = next;
   const item = state.pitched[next];
   setCurrentNote(next, true);
+  updatePosition();
   engine.previewEvent(item.ev).catch(() => {});
 }
 
@@ -1074,6 +1218,9 @@ function bindUI() {
 
   $("#btn-back").addEventListener("click", () => {
     engine.stop({ silent: true });
+    engine.setGuidePart(null);
+    state.guidePart = null;
+    releaseWakeLock();
     state.current = null;
     updatePlayButton();
     showView("library");
@@ -1082,18 +1229,60 @@ function bindUI() {
   $("#btn-play").addEventListener("click", togglePlay);
   $("#btn-prev-measure").addEventListener("click", () => stepMeasure(-1));
   $("#btn-next-measure").addEventListener("click", () => stepMeasure(1));
+  $("#btn-jump").addEventListener("click", jumpToMeasure);
+  $("#measure-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      jumpToMeasure();
+    }
+  });
   $("#btn-slower").addEventListener("click", () => changeRate(-0.1));
   $("#btn-faster").addEventListener("click", () => changeRate(0.1));
   $("#btn-loop").addEventListener("click", toggleLoop);
   $("#btn-metronome").addEventListener("click", toggleMetronome);
   $("#btn-countin").addEventListener("click", toggleCountIn);
+  $("#btn-guide").addEventListener("click", cycleGuide);
   $("#btn-note-prev").addEventListener("click", () => stepNote(-1));
   $("#btn-note-next").addEventListener("click", () => stepNote(1));
   $("#btn-note-play").addEventListener("click", playCurrentNote);
   $("#btn-read-measure").addEventListener("click", readMeasure);
 
   engine.onStateChange = () => updatePlayButton();
-  engine.onEnd = () => { updatePlayButton(); say("播放结束"); };
+  engine.onEnd = () => { releaseWakeLock(); updatePlayButton(); say("播放结束"); };
+
+  if ("mediaSession" in navigator) {
+    const setHandler = (action, handler) => {
+      try { navigator.mediaSession.setActionHandler(action, handler); } catch (err) {}
+    };
+    setHandler("play", () => togglePlay());
+    setHandler("pause", () => {
+      if (engine.isPlaying) {
+        engine.pause();
+        releaseWakeLock();
+      }
+      updatePlayButton();
+    });
+    setHandler("previoustrack", () => stepMeasure(-1));
+    setHandler("nexttrack", () => stepMeasure(1));
+    setHandler("seekbackward", () => {
+      engine.seek(clamp(engine.getPosition() - 5, 0, engine.duration));
+      updatePosition();
+    });
+    setHandler("seekforward", () => {
+      engine.seek(clamp(engine.getPosition() + 5, 0, engine.duration));
+      updatePosition();
+    });
+    setHandler("seekto", (details) => {
+      if (details && Number.isFinite(details.seekTime)) {
+        engine.seek(clamp(details.seekTime, 0, engine.duration));
+        updatePosition();
+      }
+    });
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && engine.isPlaying) acquireWakeLock();
+  });
 
   window.setInterval(updatePosition, 250);
 }
@@ -1155,6 +1344,31 @@ async function runUiTest() {
     document.querySelector("#btn-note-next").click();
     await new Promise((r) => window.setTimeout(r, 400));
     out.nextNoteInfo = document.querySelector("#note-info").textContent;
+
+    engine.seekToMeasure(5, { autoPlay: false });
+    updatePosition();
+    await new Promise((r) => window.setTimeout(r, 150));
+    document.querySelector("#btn-note-prev").click();
+    await new Promise((r) => window.setTimeout(r, 300));
+    out.prevFromMeasureSix = engine.getMeasureIndex() + 1;
+
+    const measureInput = document.querySelector("#measure-input");
+    measureInput.value = "7";
+    document.querySelector("#btn-jump").click();
+    await new Promise((r) => window.setTimeout(r, 250));
+    out.jumpedTo = engine.getMeasureIndex() + 1;
+    out.inputValue = measureInput.value;
+
+    document.querySelector("#btn-guide").click();
+    out.guidePart = engine.guidePart;
+    out.guideLabel = document.querySelector("#btn-guide").textContent;
+    out.guideMuted = engine.guidePart ? engine.isPartMuted(engine.guidePart) : null;
+    document.querySelector("#btn-play").click();
+    await new Promise((r) => window.setTimeout(r, 700));
+    out.playingWithGuide = engine.isPlaying;
+    out.guideErrors = ERRORS.slice();
+    if (engine.isPlaying) document.querySelector("#btn-play").click();
+    await new Promise((r) => window.setTimeout(r, 200));
 
     document.querySelector("#btn-read-measure").click();
     await new Promise((r) => window.setTimeout(r, 400));

@@ -23,7 +23,7 @@
     <span class="logo" aria-hidden="true">♪</span>
     <div>
       <h1>劳伦斯</h1>
-      <p class="tagline">希望能带来温暖</p>
+      <p class="tagline">离线乐谱练习 · 装到主屏幕后不联网也能用</p>
     </div>
   </div>
 </header>
@@ -65,6 +65,12 @@
         <button id="btn-prev-measure" class="btn" type="button">上一小节</button>
         <button id="btn-next-measure" class="btn" type="button">下一小节</button>
       </div>
+      <div class="jump-row">
+        <label for="measure-input">跳到第</label>
+        <input id="measure-input" type="number" inputmode="numeric" min="1" value="1" aria-label="小节号">
+        <span>小节</span>
+        <button id="btn-jump" class="btn" type="button">跳转</button>
+      </div>
     </div>
 
     <div class="speed">
@@ -75,6 +81,7 @@
 
     <div class="toggles" role="group" aria-label="练习选项">
       <button id="btn-loop" class="btn toggle" type="button" aria-pressed="false">循环本小节</button>
+      <button id="btn-guide" class="btn toggle" type="button" aria-pressed="false">唱谱：关</button>
       <button id="btn-metronome" class="btn toggle" type="button" aria-pressed="false">节拍器</button>
       <button id="btn-countin" class="btn toggle" type="button" aria-pressed="true">预备拍</button>
     </div>
@@ -98,7 +105,7 @@
 </main>
 
 <footer class="site-foot">
-  <p>所有内容都保存在这台设备上，安装后可离线使用。</p>
+  <p>所有内容都保存在这台设备上。安装后可离线使用。</p>
 </footer>
 
 <pre id="selftest" hidden></pre>
