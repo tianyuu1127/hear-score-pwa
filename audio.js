@@ -69,6 +69,9 @@ export class PlayerEngine {
     this.onLoop = null;
     this._volume = 0.75;
     this.guidePart = null;
+    this._guideSet = "high";
+    this._voiceCount = 0;
+    this._voiceCalls = 0;
     this._voiceBuffers = new Map();
     this._voiceLoadPromise = null;
   }
@@ -76,6 +79,16 @@ export class PlayerEngine {
   setGuidePart(partKey) {
     this.guidePart = partKey || null;
     if (this.guidePart) {
+      const mids = [];
+      for (const ev of this.events) {
+        if (ev.part === this.guidePart) {
+          for (const n of ev.notes) mids.push(n.midi);
+        }
+      }
+      mids.sort((a, b) => a - b);
+      const median = mids.length ? mids[Math.floor(mids.length / 2)] : 64;
+      // 整段用同一套录音，避免低/高音区来回切换造成音色跳变。
+      this._guideSet = median >= 60 ? "high" : "low";
       this.ensureContext()
         .then(() => this._loadVoiceBuffers())
         .catch(() => {});
@@ -338,6 +351,8 @@ export class PlayerEngine {
 
   _startAt(position, { countIn = false } = {}) {
     if (!this.ctx || !this.score) return;
+    this._voiceCount = 0;
+    this._voiceCalls = 0;
     this._clearSchedule();
     const now = this.ctx.currentTime;
     const start = clamp(position, 0, this.duration);
@@ -636,6 +651,7 @@ export class PlayerEngine {
    * 如果音节还没加载好，退回合成哼唱。 */
   _voice(notes, when, duration) {
     if (!this.ctx) return;
+    this._voiceCalls += 1;
     if (this._voiceBuffers.size >= 14) {
       this._voiceSample(notes, when, duration);
     } else {
@@ -646,16 +662,12 @@ export class PlayerEngine {
 
   _pickVoice(midi) {
     const f0 = 440 * Math.pow(2, (midi - 69) / 12);
-    const fold = (r) => {
-      while (r > 2.0) r /= 2;
-      while (r < 0.7) r *= 2;
-      return r;
-    };
-    const low = fold(f0 / 150);
-    const high = fold(f0 / 280);
-    return Math.abs(Math.log2(high)) <= Math.abs(Math.log2(low))
-      ? { set: "high", rate: high }
-      : { set: "low", rate: low };
+    const set = this._guideSet || "high";
+    const base = set === "low" ? 150 : 280;
+    let rate = f0 / base;
+    while (rate > 2.0) rate /= 2;
+    while (rate < 0.7) rate *= 2;
+    return { set, rate };
   }
 
   _voiceSample(notes, when, duration) {
@@ -666,14 +678,17 @@ export class PlayerEngine {
       const pick = this._pickVoice(note.midi);
       const buffer = this._voiceBuffers.get(`${pick.set}:${note.step}`);
       if (!buffer) continue;
+      this._voiceCount += 1;
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.playbackRate.setValueAtTime(pick.rate, when);
 
       const gain = ctx.createGain();
       const natural = buffer.duration / pick.rate;
-      const end = when + Math.min(hold, natural + 0.01);
-      const fade = Math.min(0.03, Math.max(0.005, (end - when) / 3));
+      // 每个音只唱到音符时值的 ~82%，留出一点空隙，连续同音才不会糊成一声。
+      const voiced = Math.min(natural, Math.max(0.09, hold * 0.82));
+      const end = when + voiced;
+      const fade = Math.min(0.03, Math.max(0.006, (end - when) / 3));
       gain.gain.setValueAtTime(0.0001, when);
       gain.gain.linearRampToValueAtTime(peak, when + Math.min(0.012, fade));
       gain.gain.setValueAtTime(peak, Math.max(when + 0.02, end - fade));

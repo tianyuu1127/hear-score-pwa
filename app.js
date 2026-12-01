@@ -1457,6 +1457,72 @@ async function runDemoTest() {
   document.querySelector("#selftest").textContent = "DEMOTEST:" + JSON.stringify(out);
 }
 
+async function runRepeatTest() {
+  const out = { errors: ERRORS };
+  try {
+    const events = [];
+    for (let i = 0; i < 4; i += 1) {
+      events.push({
+        start: i,
+        local_start: i,
+        duration: 1,
+        beat: i + 1,
+        duration_beats: 1,
+        part: "P1-s1",
+        rest: false,
+        voice: "1",
+        staff: 1,
+        type: "quarter",
+        dots: 0,
+        duration_label: "四分音符",
+        notes: [{ midi: 72, step: "C", alter: 0, octave: 5, name: "C5", spoken: "C5", solfege: "do", frequency: 523.25 }],
+        display: "C5（四分音符）",
+        id: `m1-e${i + 1}`,
+        measure: 1
+      });
+    }
+    const score = {
+      schema: 1,
+      id: "repeat-test",
+      title: "重复音测试",
+      composer: "",
+      tempo_bpm: 90,
+      tempo_label: "每分钟 90 拍",
+      time_signature: { numerator: 4, denominator: 4, label: "4/4", beat_unit: 1 },
+      key: { fifths: 0, name: "C 大调" },
+      parts: [{ key: "P1-s1", name: "右手", short_name: "右手", clef: "G", clef_label: "高音谱号", staff: 1 }],
+      measures: [{ index: 1, number: "1", start: 0, duration: 4, events }],
+      measure_count: 1,
+      note_count: 4,
+      duration_quarters: 4,
+      duration_seconds: 2.67,
+      summary: "",
+      warnings: []
+    };
+    openScore(score);
+    $("#btn-countin").click();
+    $("#btn-guide").click();
+    await new Promise((r) => window.setTimeout(r, 2500));
+    out.buffersBeforePlay = engine._voiceBuffers.size;
+    $("#btn-play").click();
+    await new Promise((r) => window.setTimeout(r, 3600));
+    out.voiceCalls = engine._voiceCalls;
+    out.voiceCount = engine._voiceCount;
+    out.eventCount = engine.events.length;
+    out.eventStarts = engine.events.map((e) => [Math.round(e.startSec * 100) / 100, e.part, e.notes.length]);
+    out.duration = engine.duration;
+    out.position = Math.round(engine.getPosition() * 100) / 100;
+    out.playing = engine.isPlaying;
+    out.guideSet = engine._guideSet;
+    out.ok = true;
+    if (engine.isPlaying) $("#btn-play").click();
+  } catch (err) {
+    out.ok = false;
+    out.failure = String((err && err.stack) || err);
+  }
+  document.querySelector("#selftest").textContent = "REPEATTEST:" + JSON.stringify(out);
+}
+
 async function boot() {
   bindUI();
   renderDemoButtons();
@@ -1473,6 +1539,9 @@ async function boot() {
   }
   if (params.has("demotest")) {
     await runDemoTest();
+  }
+  if (params.has("repeattest")) {
+    await runRepeatTest();
   }
 
   if (params.has("demo")) {
