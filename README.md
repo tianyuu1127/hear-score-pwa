@@ -45,7 +45,7 @@ python -m http.server 8792 --bind 127.0.0.1
 
 ## 使用流程
 
-### 你（明眼人）这边
+### 你这边
 
 1. 在电脑上打开 `hear-score`，上传清晰乐谱，完成 OMR。
 2. 听一遍核对错音；有错就换版本/重扫，或在 MuseScore 里改好后导出 MusicXML。
